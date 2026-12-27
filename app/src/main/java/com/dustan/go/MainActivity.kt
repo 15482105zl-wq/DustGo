@@ -205,6 +205,12 @@ fun statusColor(s: Status) = when (s) {
                     modifier = Modifier.weight(1f))
             }
             Text(c.desc, fontSize = 12.sp, color = Sub)
+            if (st.first == Status.DISABLED)
+                Text("已停用不用重新下载，请到手机「设置 → 应用」里找到它并开启，开启后点复检。",
+                    fontSize = 12.sp, color = Sub)
+            if (dl.installOpened && st.first != Status.OK)
+                Text("如果刚才安装没成功（提示签名冲突或版本过低），请先卸载旧版再点下载安装；装好了点下面复检。",
+                    fontSize = 12.sp, color = Amber)
             if (dl.msg.isNotEmpty()) Text(dl.msg, fontSize = 12.sp, color = Sub)
             if (dl.busy) {
                 Spacer(Modifier.height(8.dp))
@@ -214,7 +220,7 @@ fun statusColor(s: Status) = when (s) {
             } else if (dl.readyApk != null) {
                 Spacer(Modifier.height(8.dp))
                 MainBtn("继续安装") { vm.installReady(c.id) }
-            } else if (st.first != Status.OK) {
+            } else if (shouldShowDownload(st.first)) {
                 Spacer(Modifier.height(8.dp))
                 MainBtn("直链下载并安装") {
                     val entry = pickEntry(vm.entries, c.id, sdk)
@@ -272,7 +278,7 @@ fun testGoogle(): String {
     val t0 = System.currentTimeMillis()
     return try {
         probe("https://www.google.com/generate_204", 204..204)
-        probe("https://play.googleapis.com/generate_204", 200..499)
+        probe("https://play.googleapis.com/generate_204", 204..204) // measured 204, see report
         "测速通过（${System.currentTimeMillis() - t0} 毫秒），可以打开谷歌。"
     } catch (e: UnknownHostException) { connectError("dns") }
     catch (e: SocketTimeoutException) { connectError("timeout") }
@@ -288,7 +294,8 @@ fun testGoogle(): String {
     Title("免费订阅", "免费订阅", "站内提供免费订阅，日常使用基本够用。领取方法、客户端下载和使用教程都在网站，按教程一步步操作即可。")
     if (remind != null) Card { Text(remind, color = Amber, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
     Card { Text("① 前往网站领取", fontWeight = FontWeight.Bold, color = Ink)
-        Text("进入站内网络加速页面领取，不用注册登录。", fontSize = 13.sp, color = Sub) }
+        Text("点下面进入网站，点「网络加速」卡片，在页面底部领取免费订阅。领取不用注册登录。",
+            fontSize = 13.sp, color = Sub) }
     Card { Text("② 按教程导入使用", fontWeight = FontWeight.Bold, color = Ink)
         Text("网站教程一步步写清，跟着做就行。每月 1 号到期，到期后回站内重新领取当月链接。", fontSize = 13.sp, color = Sub) }
     Card { Text("③ 遇到问题", fontWeight = FontWeight.Bold, color = Ink)
@@ -304,8 +311,7 @@ fun testGoogle(): String {
     var msg by remember { mutableStateOf("") }
     Title("我的", "我的", "不登录也能用全部功能。")
     Card(onClick = { if (!vm.updateBusy) {
-        if (vm.updateInfo != null && vm.updateInfo!!.apkUrls.isNotEmpty()) vm.startSelfUpdate()
-        else vm.checkUpdate() } }) {
+        if (vm.updateInfo != null) vm.startSelfUpdate() else vm.checkUpdate() } }) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("检查更新", fontWeight = FontWeight.Bold, color = Ink)
             vm.updateInfo?.let {
@@ -313,14 +319,20 @@ fun testGoogle(): String {
         }
         Text("当前版本 ${BuildConfig.VERSION_NAME}", fontSize = 12.sp, color = Sub)
         if (vm.updateMsg.isNotEmpty()) Text(vm.updateMsg, fontSize = 13.sp, color = Sub)
-        if (vm.updateBusy && vm.updateFraction > 0f) {
+        if (vm.updateChecking) {
             Spacer(Modifier.height(8.dp))
-            LinearProgressIndicator(progress = { vm.updateFraction }, modifier = Modifier.fillMaxWidth())
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        } else if (vm.updateDownloading) {
+            Spacer(Modifier.height(8.dp))
+            if (vm.updateFraction > 0f)
+                LinearProgressIndicator(progress = { vm.updateFraction }, modifier = Modifier.fillMaxWidth())
+            else
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
     }
     if (vm.updateInfo != null && !vm.updateBusy && vm.updateReadyApk == null)
         MainBtn("立即更新到 ${vm.updateInfo!!.version}") { vm.startSelfUpdate() }
-    if (vm.updateBusy && vm.updateFraction > 0f)
+    if (vm.updateDownloading)
         MainBtn("取消下载") { vm.cancelSelfUpdate() }
     if (vm.updateReadyApk != null)
         MainBtn("继续安装") { vm.installUpdateReady() }

@@ -25,21 +25,47 @@ val CONFIG_URLS = listOf(
     "https://raw.githubusercontent.com/15482105zl-wq/DustGo/main/config/packages.json",
 )
 
-fun openConn(url: String, accept: String? = null): HttpURLConnection =
-    (URL(url).openConnection() as HttpURLConnection).apply {
+/** Last host that actually served bytes; preferred for the next chunk/file. */
+object PreferredSource { @Volatile var host: String? = null }
+
+fun openConn(url: String, accept: String? = null): HttpURLConnection {
+    require(url.startsWith("https://")) { "non-https url rejected" }
+    return (URL(url).openConnection() as HttpURLConnection).apply {
         connectTimeout = 15_000; readTimeout = 30_000
         setRequestProperty("User-Agent", UA)
         if (accept != null) setRequestProperty("Accept", accept)
         instanceFollowRedirects = true
     }
+}
 
 fun fetchText(urls: List<String>): String {
     var last: Exception? = null
-    for (u in urls) try {
+    for (u in orderUrls(urls, PreferredSource.host)) try {
         val c = openConn(u)
         try {
             if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
-            return c.inputStream.bufferedReader().use { it.readText() }
+            val text = c.inputStream.bufferedReader().use { it.readText() }
+            PreferredSource.host = hostOf(u)
+            return text
+        } finally { c.disconnect() }
+    } catch (e: Exception) { last = e }
+    throw last ?: IOException("no url")
+}
+
+/**
+ * Fetch + parse the package config, trying each address in turn. A 200 with
+ * garbage/invalid content falls through to the next address instead of sticking.
+ */
+fun fetchConfig(urls: List<String>): List<PkgEntry> {
+    var last: Exception? = null
+    for (u in orderUrls(urls, PreferredSource.host)) try {
+        val c = openConn(u)
+        try {
+            if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
+            val entries = parseConfig(c.inputStream.bufferedReader().use { it.readText() })
+            if (!isValidConfig(entries)) throw IOException("invalid config from $u")
+            PreferredSource.host = hostOf(u)
+            return entries
         } finally { c.disconnect() }
     } catch (e: Exception) { last = e }
     throw last ?: IOException("no url")
@@ -92,7 +118,7 @@ suspend fun downloadPackage(
             if (f.exists()) f.delete() // bad/truncated chunk: re-download only this one
             var ok = false; var lastErr = ""
             for (attempt in 1..3) {
-                for (url in meta.urls) {
+                for (url in orderUrls(meta.urls, PreferredSource.host)) {
                     currentCoroutineContext().ensureActive()
                     try {
                         onProgress(doneBytes.toFloat() / entry.size.coerceAtLeast(1),
@@ -108,7 +134,7 @@ suspend fun downloadPackage(
                             } }
                         } finally { c.disconnect() }
                         if (!chunkValid(tmp, meta)) { tmp.delete(); throw IOException("chunk verify failed") }
-                        renameChecked(tmp, f); ok = true; break
+                        renameChecked(tmp, f); PreferredSource.host = hostOf(url); ok = true; break
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) { lastErr = e.message ?: "" }
                 }
@@ -149,7 +175,7 @@ suspend fun downloadSingle(
         if (expectedSize > 0 && free < expectedSize * 2) return@withContext DlResult.Failed(
             "手机存储空间不够，还差约 ${(expectedSize * 2 - free) / (1024 * 1024) + 1} MB，请清理后再更新。")
         var lastErr = ""
-        for (attempt in 1..3) for (url in urls) {
+        for (attempt in 1..3) for (url in orderUrls(urls, PreferredSource.host)) {
             currentCoroutineContext().ensureActive()
             try {
                 val tmp = File(dst.parentFile, dst.name + ".tmp")
@@ -167,7 +193,8 @@ suspend fun downloadSingle(
                 } finally { c.disconnect() }
                 if (tmp.length() == 0L || (expectedSize > 0 && tmp.length() != expectedSize)) {
                     tmp.delete(); throw IOException("size mismatch") }
-                renameChecked(tmp, dst); return@withContext DlResult.Ready(dst)
+                renameChecked(tmp, dst); PreferredSource.host = hostOf(url)
+                return@withContext DlResult.Ready(dst)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { lastErr = e.message ?: "" }
         }

@@ -147,4 +147,72 @@ class LogicTest {
         assertTrue(connectError("timeout").contains("超时"))
         assertTrue(connectError("ssl").contains("证书"))
     }
+
+    // ---- 1.0.2 review items 1,2,4,6 + suggestions ----
+    @Test fun updateActionKnownWithoutUrlsFetchesFirst() {
+        val known = ReleaseInfo("1.0.2", "", emptyList(), 0)
+        assertEquals(UpdateAction.FETCH_THEN_DOWNLOAD, updateAction(known, "1.0.1"))
+        val fresh = ReleaseInfo("1.0.2", "", listOf("https://github.com/dl"), 123)
+        assertEquals(UpdateAction.DOWNLOAD, updateAction(fresh, "1.0.1"))
+        assertEquals(UpdateAction.NONE, updateAction(fresh, "1.0.2"))
+        assertEquals(UpdateAction.NONE, updateAction(null, "1.0.1"))
+    }
+    @Test fun knownUpdateDialogOnLaunch() {
+        assertTrue(shouldShowKnownUpdateDialog("1.0.2", "1.0.1", ""))
+        assertTrue(shouldShowKnownUpdateDialog("1.0.2", "1.0.1", "1.0.1"))
+        assertFalse(shouldShowKnownUpdateDialog("1.0.2", "1.0.1", "1.0.2"))
+        assertFalse(shouldShowKnownUpdateDialog("1.0.1", "1.0.1", ""))
+        assertFalse(shouldShowKnownUpdateDialog("", "1.0.1", ""))
+        assertFalse(shouldShowKnownUpdateDialog(null, "1.0.1", ""))
+    }
+    @Test fun generationGuardInvalidatesOldTask() {
+        val g = GenerationGuard()
+        val first = g.next(); assertTrue(g.isCurrent(first))
+        val second = g.next()
+        assertFalse(g.isCurrent(first)); assertTrue(g.isCurrent(second))
+    }
+    @Test fun summaryUnverifiedNotMissing() {
+        val s = summary(listOf(Status.UNVERIFIED, Status.UNVERIFIED, Status.OK))
+        assertFalse(s.contains("还差")); assertTrue(s.contains("暂时无法比对"))
+        val mixed = summary(listOf(Status.MISSING, Status.UNVERIFIED, Status.OK))
+        assertTrue(mixed.contains("还差 1 项")); assertTrue(mixed.contains("暂时无法比对"))
+        val unknown = summary(listOf(Status.UNKNOWN, Status.OK, Status.OK))
+        assertFalse(unknown.contains("还差"))
+    }
+    @Test fun summaryDisabledNotMissing() {
+        val s = summary(listOf(Status.DISABLED, Status.OK, Status.OK))
+        assertFalse(s.contains("还差")); assertTrue(s.contains("已停用"))
+        assertTrue(summary(listOf(Status.DISABLED), true).contains("已停用"))
+        assertFalse(summary(listOf(Status.UNVERIFIED), true).contains("还差"))
+    }
+    @Test fun downloadButtonVisibility() {
+        assertTrue(shouldShowDownload(Status.MISSING))
+        assertTrue(shouldShowDownload(Status.OUTDATED))
+        assertTrue(shouldShowDownload(Status.MISMATCH))
+        assertFalse(shouldShowDownload(Status.UNVERIFIED))
+        assertFalse(shouldShowDownload(Status.DISABLED))
+        assertFalse(shouldShowDownload(Status.OK))
+    }
+    @Test fun preferredSourceOrderingAndHttps() {
+        val urls = listOf("https://cdn.jsdelivr.net/a", "https://raw.githubusercontent.com/a",
+            "http://evil.example/a")
+        assertEquals(listOf("https://raw.githubusercontent.com/a", "https://cdn.jsdelivr.net/a"),
+            orderUrls(urls, "raw.githubusercontent.com"))
+        assertEquals(listOf("https://cdn.jsdelivr.net/a", "https://raw.githubusercontent.com/a"),
+            orderUrls(urls, null))
+        assertEquals(2, httpsOnly(urls).size)
+    }
+    @Test fun validConfigGate() {
+        fun e(id: String) = PkgEntry(id, "1", 1, "ab",
+            listOf(ChunkMeta(1, "aa", listOf("https://a/1"))), null)
+        assertTrue(isValidConfig(listOf(e("gsf"), e("gms"), e("vending"))))
+        assertFalse(isValidConfig(emptyList()))
+        assertFalse(isValidConfig(listOf(e("gsf"))))
+        assertFalse(isValidConfig(listOf(e("gsf"), e("gms"),
+            PkgEntry("vending", "1", 1, "ab", emptyList(), null))))
+    }
+    @Test fun playProbeOnlyMeasured204() {
+        assertTrue(playProbeOk(204))
+        assertFalse(playProbeOk(200)); assertFalse(playProbeOk(403)); assertFalse(playProbeOk(451))
+    }
 }

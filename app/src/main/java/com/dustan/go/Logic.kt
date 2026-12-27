@@ -55,13 +55,78 @@ fun compareVersion(a: String, b: String): Int {
     return 0
 }
 
+/**
+ * Summary wording: only genuinely missing/outdated/mismatched count as 缺项.
+ * UNVERIFIED/UNKNOWN (config not loaded / version unreadable) and DISABLED are
+ * explained separately and never counted as missing.
+ */
 fun summary(statuses: List<Status>, huaweiLike: Boolean = false): String {
-    val bad = statuses.count { it != Status.OK }
-    if (huaweiLike) return if (bad == 0) "Gbox 已装好。可以点连通测试确认能不能打开谷歌。"
-        else "华为 / 荣耀手机走 Gbox，点下面一步步装，装完回来自动复检打勾。"
-    return if (bad == 0) "三件套齐全，版本匹配。可以点连通测试确认能不能打开谷歌。"
-    else "还差 $bad 项，点下面一步步补齐，装完回来自动复检打勾。"
+    val bad = statuses.count { it == Status.MISSING || it == Status.OUTDATED || it == Status.MISMATCH }
+    val unverified = statuses.count { it == Status.UNVERIFIED || it == Status.UNKNOWN }
+    val disabled = statuses.count { it == Status.DISABLED }
+    if (huaweiLike) return when {
+        bad == 0 && disabled == 0 && unverified == 0 -> "Gbox 已装好。可以点连通测试确认能不能打开谷歌。"
+        disabled > 0 -> "Gbox 已停用，请到手机「设置 → 应用」里找到它并开启，开启后回来复检。"
+        bad > 0 -> "华为 / 荣耀手机走 Gbox，点下面一步步装，装完回来自动复检打勾。"
+        else -> "Gbox 已装，暂时无法比对版本（安装包清单还没读到），清单读到后会自动复检。"
+    }
+    val parts = mutableListOf<String>()
+    if (bad > 0) parts += "还差 $bad 项，点下面一步步补齐，装完回来自动复检打勾"
+    if (disabled > 0) parts += "有 $disabled 项已停用，请到手机「设置 → 应用」里开启，不用重新下载"
+    if (unverified > 0) parts += "有 $unverified 项暂时无法比对版本（安装包清单还没读到或版本读不出），不算缺失，清单读到后会自动复检"
+    if (parts.isEmpty()) return "三件套齐全，版本匹配。可以点连通测试确认能不能打开谷歌。"
+    return parts.joinToString("；") + "。"
 }
+
+/** Download button only for genuinely missing/outdated/mismatched (or unreadable version). */
+fun shouldShowDownload(status: Status): Boolean = when (status) {
+    Status.MISSING, Status.OUTDATED, Status.MISMATCH, Status.UNKNOWN -> true
+    Status.OK, Status.UNVERIFIED, Status.DISABLED -> false
+}
+
+/** What tapping 立即更新 must do: known version restored from prefs has no APK urls yet. */
+enum class UpdateAction { NONE, FETCH_THEN_DOWNLOAD, DOWNLOAD }
+fun updateAction(info: ReleaseInfo?, currentVersion: String): UpdateAction = when {
+    info == null || compareVersion(info.version, currentVersion) <= 0 -> UpdateAction.NONE
+    info.apkUrls.isEmpty() -> UpdateAction.FETCH_THEN_DOWNLOAD
+    else -> UpdateAction.DOWNLOAD
+}
+
+/** Known newer version (not dismissed for this version) pops the dialog on launch, throttle or not. */
+fun shouldShowKnownUpdateDialog(knownVersion: String?, currentVersion: String, dismissedVersion: String?): Boolean =
+    !knownVersion.isNullOrBlank() && compareVersion(knownVersion, currentVersion) > 0 &&
+        dismissedVersion != knownVersion
+
+/** Generation guard: a restarted task invalidates the previous one's state writes. */
+class GenerationGuard {
+    @Volatile private var gen = 0
+    @Synchronized fun next(): Int = ++gen
+    fun isCurrent(g: Int): Boolean = g == gen
+}
+
+/** Only https download urls are ever used. */
+fun httpsOnly(urls: List<String>): List<String> = urls.filter { it.startsWith("https://") }
+
+fun hostOf(url: String): String = url.removePrefix("https://").removePrefix("http://")
+    .substringBefore('/').substringBefore(':')
+
+/** Put urls on the last-successful host first (stable), so a dead source is not retried per chunk. */
+fun orderUrls(urls: List<String>, preferredHost: String?): List<String> {
+    val https = httpsOnly(urls)
+    if (preferredHost.isNullOrBlank()) return https
+    return https.sortedByDescending { hostOf(it) == preferredHost }
+}
+
+/** A config is usable only if it carries the core components with chunks. */
+fun isValidConfig(entries: List<PkgEntry>): Boolean {
+    if (entries.isEmpty()) return false
+    val ids = entries.map { it.id }.toSet()
+    if (!ids.containsAll(listOf("gsf", "gms", "vending"))) return false
+    return entries.all { it.chunks.isNotEmpty() && it.chunks.all { c -> httpsOnly(c.urls).isNotEmpty() } }
+}
+
+/** play.googleapis.com/generate_204 measured 204 on a working Google network (2026-12-28, curl). */
+fun playProbeOk(code: Int): Boolean = code == 204
 
 enum class Brand { VIVO, HUAWEI, OTHER }
 fun brandOf(manufacturer: String, brand: String): Brand {

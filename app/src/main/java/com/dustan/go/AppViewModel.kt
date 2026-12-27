@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -19,7 +20,7 @@ import java.io.File
 object Foreground { @Volatile var isForeground = false }
 
 data class DlState(val busy: Boolean = false, val fraction: Float = 0f, val msg: String = "",
-                   val readyApk: String? = null)
+                   val readyApk: String? = null, val installOpened: Boolean = false)
 
 enum class ConfigState { LOADING, OK, FAILED }
 
@@ -27,6 +28,8 @@ enum class ConfigState { LOADING, OK, FAILED }
  * Holds download + config + update state across tab switches and rotation.
  * Long downloads run in viewModelScope (application process); valid chunks persist on disk,
  * so process death resumes from held chunks. No foreground service / WorkManager (see report).
+ * Restarting a download cancelAndJoins the old job first and a GenerationGuard stops the
+ * old task from overwriting the new task's state.
  */
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx: Context get() = getApplication()
@@ -34,75 +37,106 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     var entries by mutableStateOf<List<PkgEntry>>(emptyList()); private set
     var configState by mutableStateOf(ConfigState.LOADING); private set
+    private var configJob: Job? = null
     val downloads = mutableStateMapOf<String, DlState>()
     private val jobs = mutableMapOf<String, Job>()
+    private val dlGuards = mutableMapOf<String, GenerationGuard>()
 
     // ---- update ----
     var updateInfo by mutableStateOf<ReleaseInfo?>(null); private set
     var showUpdateDialog by mutableStateOf(false); private set
     var updateMsg by mutableStateOf(""); private set
-    var updateBusy by mutableStateOf(false); private set
+    var updateChecking by mutableStateOf(false); private set
+    var updateDownloading by mutableStateOf(false); private set
+    val updateBusy: Boolean get() = updateChecking || updateDownloading
     var updateFraction by mutableStateOf(0f); private set
     var updateReadyApk by mutableStateOf<String?>(null); private set
     private var updateJob: Job? = null
+    private var checkJob: Job? = null
+    private val updateGuard = GenerationGuard()
     private var autoCheckedThisLaunch = false
 
     init {
-        // Show last known newer version on the Mine row immediately, before today's check runs.
-        prefs.getString("known_latest", "")?.takeIf { it.isNotBlank() }?.let { v ->
-            if (compareVersion(v, BuildConfig.VERSION_NAME) > 0)
-                updateInfo = ReleaseInfo(v, "", emptyList(), 0)
+        // Known newer version: show on the Mine row and pop the dialog on launch
+        // (unless dismissed for this version), even inside the 24h auto-check throttle.
+        val known = prefs.getString("known_latest", "")
+        if (shouldShowKnownUpdateDialog(known, BuildConfig.VERSION_NAME,
+                prefs.getString("dismissed_update", ""))) {
+            updateInfo = ReleaseInfo(known!!, "", emptyList(), 0)
+            showUpdateDialog = true
+        } else if (!known.isNullOrBlank() &&
+            compareVersion(known, BuildConfig.VERSION_NAME) > 0) {
+            updateInfo = ReleaseInfo(known, "", emptyList(), 0)
         }
         loadConfig(); autoCheckUpdate()
     }
 
     fun loadConfig() {
-        if (configState == ConfigState.LOADING && entries.isNotEmpty()) return
+        if (configJob?.isActive == true) return
         configState = ConfigState.LOADING
-        viewModelScope.launch {
-            val r = withContext(Dispatchers.IO) { runCatching { parseConfig(fetchText(CONFIG_URLS)) } }
+        configJob = viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { fetchConfig(CONFIG_URLS) } }
             r.onSuccess { entries = it; configState = ConfigState.OK }
              .onFailure { configState = ConfigState.FAILED }
         }
     }
 
     fun startDownload(entry: PkgEntry) {
-        if (jobs[entry.id]?.isActive == true) return // one task per package
+        val guard = dlGuards.getOrPut(entry.id) { GenerationGuard() }
+        val gen = guard.next()
+        val old = jobs[entry.id]
         downloads[entry.id] = DlState(busy = true, msg = "准备下载…")
         jobs[entry.id] = viewModelScope.launch {
-            val result = downloadPackage(ctx.cacheDir, entry) { f, m ->
-                withContext(Dispatchers.Main) {
-                    downloads[entry.id] = DlState(busy = true, fraction = f, msg = m)
-                }
-            }
-            when (result) {
-                is DlResult.Failed -> downloads[entry.id] = DlState(msg = result.message)
-                is DlResult.Ready -> {
-                    val info = withContext(Dispatchers.IO) { archiveInfo(ctx, result.apk) }
-                    if (info == null || !verifyPackage(entry.id, info.first, info.second)) {
-                        result.apk.parentFile?.deleteRecursively()
-                        downloads[entry.id] = DlState(msg = "安装包包名或签名对不上，已拒绝安装并清掉文件，请重新下载。")
-                    } else if (Foreground.isForeground) {
-                        val err = openInstaller(ctx, result.apk)
-                        downloads[entry.id] = DlState(msg = err ?: "已打开系统安装，装完回来点复检。",
-                            readyApk = if (err != null) result.apk.absolutePath else null)
-                    } else {
-                        downloads[entry.id] = DlState(msg = "下载完成，点「继续安装」。",
-                            readyApk = result.apk.absolutePath)
+            old?.cancelAndJoin() // never two writers on the same tmp files
+            if (!guard.isCurrent(gen)) return@launch
+            try {
+                val result = downloadPackage(ctx.cacheDir, entry) { f, m ->
+                    withContext(Dispatchers.Main) {
+                        if (guard.isCurrent(gen))
+                            downloads[entry.id] = DlState(busy = true, fraction = f, msg = m)
                     }
                 }
+                if (!guard.isCurrent(gen)) return@launch
+                when (result) {
+                    is DlResult.Failed -> downloads[entry.id] = DlState(msg = result.message)
+                    is DlResult.Ready -> {
+                        val info = withContext(Dispatchers.IO) { archiveInfo(ctx, result.apk) }
+                        if (!guard.isCurrent(gen)) return@launch
+                        if (info == null || !verifyPackage(entry.id, info.first, info.second)) {
+                            result.apk.parentFile?.deleteRecursively()
+                            downloads[entry.id] = DlState(msg = "安装包包名或签名对不上，已拒绝安装并清掉文件，请重新下载。")
+                        } else if (Foreground.isForeground) {
+                            val err = openInstaller(ctx, result.apk)
+                            downloads[entry.id] = DlState(
+                                msg = err ?: "已打开系统安装，装完回来点复检。",
+                                readyApk = if (err != null) result.apk.absolutePath else null,
+                                installOpened = err == null)
+                        } else {
+                            downloads[entry.id] = DlState(msg = "下载完成，点「继续安装」。",
+                                readyApk = result.apk.absolutePath)
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                if (guard.isCurrent(gen))
+                    downloads[entry.id] = DlState(msg = "已取消下载，已下载的块会保留。")
+                throw e
             }
-        }.also { job -> job.invokeOnCompletion { if (it is CancellationException)
-            downloads[entry.id] = DlState(msg = "已取消下载，已下载的块会保留。") } }
+        }
     }
 
-    fun cancelDownload(id: String) { jobs[id]?.cancel() }
+    fun cancelDownload(id: String) {
+        jobs[id]?.cancel()
+        // Reflect cancellation immediately so the user can restart at once; the new
+        // task cancelAndJoins this one and the guard stops late state writes.
+        downloads[id] = DlState(msg = "已取消下载，已下载的块会保留。")
+    }
 
     fun installReady(id: String) {
         val path = downloads[id]?.readyApk ?: return
         val err = openInstaller(ctx, File(path))
         downloads[id] = DlState(msg = err ?: "已打开系统安装，装完回来点复检。",
-            readyApk = if (err != null) path else null)
+            readyApk = if (err != null) path else null, installOpened = err == null)
     }
 
     fun busyIds(): Set<String> = jobs.filterValues { it.isActive }.keys
@@ -115,28 +149,43 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         checkUpdate(auto = true)
     }
 
+    /** Fetch latest release info; null on any failure. Caller handles state. */
+    private suspend fun fetchLatest(): ReleaseInfo? = withContext(Dispatchers.IO) {
+        runCatching {
+            parseRelease(fetchText(listOf(
+                "https://api.github.com/repos/15482105zl-wq/DustGo/releases/latest")))
+        }.getOrNull()
+    }
+
+    private fun applyLatest(info: ReleaseInfo, auto: Boolean) {
+        prefs.edit().putLong("last_update_check", System.currentTimeMillis()).apply()
+        if (compareVersion(info.version, BuildConfig.VERSION_NAME) > 0) {
+            updateInfo = info
+            prefs.edit().putString("known_latest", info.version).apply()
+            val dismissed = prefs.getString("dismissed_update", "") == info.version
+            if (!auto) updateMsg = "有新版本 ${info.version}（当前 ${BuildConfig.VERSION_NAME}），点「立即更新」在应用内下载安装。"
+            if (!auto || !dismissed) showUpdateDialog = true
+        } else {
+            updateInfo = null; showUpdateDialog = false
+            prefs.edit().remove("known_latest").apply()
+            if (!auto) updateMsg = "已是最新版本 ${BuildConfig.VERSION_NAME}。"
+        }
+    }
+
     fun checkUpdate(auto: Boolean = false) {
-        if (updateBusy) return
-        updateBusy = true; if (!auto) updateMsg = "正在检查更新…"
-        viewModelScope.launch {
-            val r = withContext(Dispatchers.IO) { runCatching {
-                parseRelease(fetchText(listOf(
-                    "https://api.github.com/repos/15482105zl-wq/DustGo/releases/latest")))
-            } }
-            updateBusy = false
-            val info = r.getOrNull()
-            if (info == null) { if (!auto) updateMsg = "检查更新失败，请检查网络后重试。"; return@launch }
-            prefs.edit().putLong("last_update_check", System.currentTimeMillis()).apply()
-            if (compareVersion(info.version, BuildConfig.VERSION_NAME) > 0) {
-                updateInfo = info
-                prefs.edit().putString("known_latest", info.version).apply()
-                val dismissed = prefs.getString("dismissed_update", "") == info.version
-                if (!auto) updateMsg = "有新版本 ${info.version}（当前 ${BuildConfig.VERSION_NAME}），点「立即更新」在应用内下载安装。"
-                if (!auto || !dismissed) showUpdateDialog = true
-            } else {
-                updateInfo = null
-                prefs.edit().remove("known_latest").apply()
-                if (!auto) updateMsg = "已是最新版本 ${BuildConfig.VERSION_NAME}。"
+        if (updateChecking || updateDownloading) return
+        updateChecking = true; if (!auto) updateMsg = "正在检查更新…"
+        checkJob = viewModelScope.launch {
+            try {
+                val info = fetchLatest()
+                updateChecking = false
+                if (info == null) {
+                    if (!auto) updateMsg = "检查更新失败，请检查网络后重试。"
+                    return@launch
+                }
+                applyLatest(info, auto)
+            } catch (e: CancellationException) {
+                updateChecking = false; throw e
             }
         }
     }
@@ -149,36 +198,70 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startSelfUpdate() {
         val info = updateInfo ?: return
-        if (updateJob?.isActive == true) return
-        showUpdateDialog = false; updateBusy = true; updateFraction = 0f
+        if (updateDownloading) return
+        val gen = updateGuard.next()
+        val old = updateJob
+        showUpdateDialog = false; updateDownloading = true; updateFraction = 0f
         updateMsg = "正在下载新版 ${info.version}…"
         updateJob = viewModelScope.launch {
-            val dst = File(File(ctx.cacheDir, "updates"), "DustGo-${info.version}.apk")
-            when (val result = downloadSingle(dst, info.apkUrls, info.apkSize) { f, m ->
-                withContext(Dispatchers.Main) { updateFraction = f; updateMsg = m } }) {
-                is DlResult.Failed -> { updateBusy = false; updateMsg = result.message }
-                is DlResult.Ready -> {
-                    val arch = withContext(Dispatchers.IO) { archiveInfo(ctx, result.apk) }
-                    val own = withContext(Dispatchers.IO) { ownCerts(ctx) }
-                    updateBusy = false
-                    if (arch == null || !verifySelfUpdate(arch.first, arch.second, own)) {
-                        result.apk.delete()
-                        updateMsg = "新版安装包包名或签名对不上，已拒绝安装，请稍后重试。"
-                    } else if (Foreground.isForeground) {
-                        val err = openInstaller(ctx, result.apk)
-                        updateMsg = err ?: "已打开系统安装，装完即是新版。"
-                        updateReadyApk = if (err != null) result.apk.absolutePath else null
-                    } else {
-                        updateMsg = "新版下载完成，点「继续安装」。"
-                        updateReadyApk = result.apk.absolutePath
+            try {
+                old?.cancelAndJoin()
+                if (!updateGuard.isCurrent(gen)) return@launch
+                // Known version restored from prefs has no APK urls: fetch first, then download.
+                var cur = info
+                if (updateAction(cur, BuildConfig.VERSION_NAME) == UpdateAction.FETCH_THEN_DOWNLOAD) {
+                    updateMsg = "正在获取新版下载地址…"
+                    checkJob?.cancelAndJoin()
+                    val fresh = fetchLatest()
+                    if (!updateGuard.isCurrent(gen)) return@launch
+                    if (fresh == null || fresh.apkUrls.isEmpty() ||
+                        compareVersion(fresh.version, BuildConfig.VERSION_NAME) <= 0) {
+                        updateDownloading = false
+                        updateMsg = "获取新版下载地址失败，请检查网络后重试。"
+                        return@launch
+                    }
+                    applyLatest(fresh, auto = true); showUpdateDialog = false
+                    cur = fresh
+                    updateMsg = "正在下载新版 ${cur.version}…"
+                }
+                val dst = File(File(ctx.cacheDir, "updates"), "DustGo-${cur.version}.apk")
+                when (val result = downloadSingle(dst, cur.apkUrls, cur.apkSize) { f, m ->
+                    withContext(Dispatchers.Main) {
+                        if (updateGuard.isCurrent(gen)) { updateFraction = f; updateMsg = m }
+                    } }) {
+                    is DlResult.Failed -> if (updateGuard.isCurrent(gen)) {
+                        updateDownloading = false; updateMsg = result.message }
+                    is DlResult.Ready -> {
+                        val arch = withContext(Dispatchers.IO) { archiveInfo(ctx, result.apk) }
+                        val own = withContext(Dispatchers.IO) { ownCerts(ctx) }
+                        if (!updateGuard.isCurrent(gen)) return@launch
+                        updateDownloading = false
+                        if (arch == null || !verifySelfUpdate(arch.first, arch.second, own)) {
+                            result.apk.delete()
+                            updateMsg = "新版安装包包名或签名对不上，已拒绝安装，请稍后重试。"
+                        } else if (Foreground.isForeground) {
+                            val err = openInstaller(ctx, result.apk)
+                            updateMsg = err ?: "已打开系统安装，装完即是新版。"
+                            updateReadyApk = if (err != null) result.apk.absolutePath else null
+                        } else {
+                            updateMsg = "新版下载完成，点「继续安装」。"
+                            updateReadyApk = result.apk.absolutePath
+                        }
                     }
                 }
+            } catch (e: CancellationException) {
+                if (updateGuard.isCurrent(gen)) {
+                    updateDownloading = false; updateMsg = "已取消下载新版。"
+                }
+                throw e
             }
-        }.also { job -> job.invokeOnCompletion { if (it is CancellationException) {
-            updateBusy = false; updateMsg = "已取消下载新版。" } } }
+        }
     }
 
-    fun cancelSelfUpdate() { updateJob?.cancel() }
+    fun cancelSelfUpdate() {
+        updateJob?.cancel()
+        updateDownloading = false; updateMsg = "已取消下载新版。"
+    }
 
     fun installUpdateReady() {
         val path = updateReadyApk ?: return
