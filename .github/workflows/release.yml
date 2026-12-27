@@ -23,4 +23,13 @@ jobs:
             app/build/outputs/apk/release/app-release-unsigned.apk
           $BT/apksigner verify --print-certs DustGo-${GITHUB_REF_NAME}.apk
       - uses: softprops/action-gh-release@v2
-        with: { files: DustGo-*.apk }
+        with:
+          files: DustGo-*.apk
+          body: |
+            DustGo 首版：谷歌框架助手，最低安卓 12。
+
+            - 首页只检测谷歌三件套（服务框架 / Play 服务 / Play 商店），红黄绿标明装没装、版本与安卓版本匹不匹配
+            - 谷歌框架页分品牌一步步引导：vivo / iQOO 先查系统自带 Google 入口，华为走 Gbox，其他按顺序装三件套；全部直链下载、拼回校验后安装，装完复检打勾
+            - 连通测试：点一下测速，测速通过才能连上并打开谷歌
+            - 免费订阅页：领取跳站内网络加速页面，每月 1 号到期应用内提醒
+            - 我的：检查更新、互助专区、使用说明、关于
