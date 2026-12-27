@@ -1,23 +1,150 @@
 package com.dustan.go
+
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+
 class LogicTest {
+    private fun info(v: String?, enabled: Boolean = true) = InstalledInfo(v, enabled)
+
     @Test fun missing() = assertEquals(Status.MISSING, evaluate("gms", null, 34, "26.44.32").first)
-    @Test fun gsfMatch() = assertEquals(Status.OK, evaluate("gsf", "14", 34, null).first)
-    @Test fun gsfMismatch() = assertEquals(Status.MISMATCH, evaluate("gsf", "12", 34, null).first)
-    @Test fun gmsOutdated() = assertEquals(Status.OUTDATED, evaluate("gms", "24.01.1", 34, "26.44.32").first)
-    @Test fun gmsOk() = assertEquals(Status.OK, evaluate("gms", "26.44.32", 34, "26.44.32").first)
-    @Test fun releaseMap() { assertEquals(12, androidRelease(31)); assertEquals(14, androidRelease(34)); assertEquals(16, androidRelease(36)); assertEquals(17, androidRelease(37)) }
+    @Test fun disabled() {
+        val r = evaluate("gms", info("26.44.32", false), 34, "26.44.32")
+        assertEquals(Status.DISABLED, r.first); assertTrue(r.second.contains("已停用"))
+    }
+    @Test fun versionNameEmpty() =
+        assertEquals(Status.UNKNOWN, evaluate("gms", info(""), 34, "26.44.32").first)
+    @Test fun gsfMatch() = assertEquals(Status.OK, evaluate("gsf", info("14"), 34, null).first)
+    @Test fun gsfMismatch() = assertEquals(Status.MISMATCH, evaluate("gsf", info("12"), 34, null).first)
+    @Test fun gsfUnparsable() =
+        assertEquals(Status.UNKNOWN, evaluate("gsf", info("beta"), 34, null).first)
+    @Test fun gsfRealVersionStrings() {
+        assertEquals(Status.OK, evaluate("gsf", info("14-13361510"), 34, null).first)
+        assertEquals(Status.OK, evaluate("gsf", info("16-14848146"), 36, null).first)
+    }
+    @Test fun gmsOutdated() = assertEquals(Status.OUTDATED, evaluate("gms", info("24.01.1"), 34, "26.44.32").first)
+    @Test fun gmsOk() = assertEquals(Status.OK, evaluate("gms", info("26.44.32"), 34, "26.44.32").first)
+    @Test fun noRecommendedNotOk() {
+        val r = evaluate("gms", info("20.0.0"), 34, null)
+        assertEquals(Status.UNVERIFIED, r.first); assertTrue(r.second.contains("暂时无法比对版本"))
+    }
+    @Test fun releaseMap() {
+        assertEquals(12, androidRelease(31)); assertEquals(12, androidRelease(32))
+        assertEquals(14, androidRelease(34)); assertEquals(16, androidRelease(36))
+        assertEquals(17, androidRelease(37)); assertEquals(0, androidRelease(38))
+    }
     @Test fun gsfNoWrongReleaseFallback() {
-        val e = listOf(PkgEntry("gsf", "14", 1, "ab", listOf("https://a/1"), 14))
+        val e = listOf(PkgEntry("gsf", "14", 1, "ab", listOf(ChunkMeta(1, "", listOf("https://a/1"))), 14))
         assertNull(pickEntry(e, "gsf", 35))
     }
-    @Test fun brand() { assertEquals(Brand.VIVO, brandOf("vivo", "iQOO")); assertEquals(Brand.HUAWEI, brandOf("HUAWEI", "HUAWEI")); assertEquals(Brand.OTHER, brandOf("Xiaomi", "Redmi")) }
-    @Test fun expiry() { assertNotNull(expiryReminder(1, 31)); assertNotNull(expiryReminder(30, 31)); assertNull(expiryReminder(15, 31)) }
-    @Test fun config() {
-        val j = """{"packages":[{"id":"gsf","android":14,"version":"14","size":123,"sha256":"ab","chunks":["https://a/1","https://a/2"]},{"id":"gms","version":"26.44.32","size":9,"sha256":"cd","chunks":["https://b/1"]}]}"""
+    @Test fun gsfEntryMustCarryAndroid() {
+        val e = listOf(PkgEntry("gsf", "14", 1, "ab", listOf(ChunkMeta(1, "", listOf("https://a/1"))), null))
+        assertNull(pickEntry(e, "gsf", 34))
+    }
+    @Test fun brand() {
+        assertEquals(Brand.VIVO, brandOf("vivo", "iQOO"))
+        assertEquals(Brand.HUAWEI, brandOf("HUAWEI", "HUAWEI"))
+        assertEquals(Brand.HUAWEI, brandOf("HONOR", "HONOR"))
+        assertEquals(Brand.OTHER, brandOf("Xiaomi", "Redmi"))
+    }
+    @Test fun huaweiSummary() {
+        assertTrue(summary(listOf(Status.MISSING), true).contains("Gbox"))
+        assertTrue(summary(listOf(Status.OK), true).contains("Gbox 已装好"))
+    }
+    @Test fun expiry() {
+        assertNotNull(expiryReminder(1, 31)); assertNotNull(expiryReminder(30, 31))
+        assertNull(expiryReminder(15, 31))
+        assertNotNull(expiryReminder(29, 29))
+        assertNull(expiryReminder(25, 29))
+        assertFalse(expiryReminder(1, 31)!!.contains("已到期"))
+    }
+    @Test fun configV2() {
+        val j = """{"packages":[{"id":"gsf","android":14,"version":"14","size":123,"sha256":"ab",
+            "chunks":[{"size":100,"sha256":"aa","urls":["https://a/1","https://b/1"]},
+                      {"size":23,"sha256":"bb","urls":["https://a/2"]}]},
+            {"id":"gms","version":"26.44.32","size":9,"sha256":"cd","chunks":["https://b/1"]}]}"""
         val e = parseConfig(j); assertEquals(2, e.size); assertEquals(2, e[0].chunks.size)
+        assertEquals(2, e[0].chunks[0].urls.size); assertEquals(100L, e[0].chunks[0].size)
         assertEquals("14", pickEntry(e, "gsf", 34)?.version)
     }
+    @Test fun configEmptyAndMissingFields() {
+        assertTrue(parseConfig("{}").isEmpty())
+        assertTrue(parseConfig("""{"packages":[]}""").isEmpty())
+        val e = parseConfig("""{"packages":[{"version":"1"},{"id":"gms"}]}""")
+        assertEquals(1, e.size); assertTrue(e[0].chunks.isEmpty())
+    }
+    @Test fun repoConfigGsfSixVersions() {
+        var dir: File? = File(System.getProperty("user.dir"))
+        var cfg: File? = null
+        while (dir != null && cfg == null) {
+            val c = File(dir, "config/packages.json"); if (c.exists()) cfg = c
+            val c2 = File(dir, "../config/packages.json"); if (cfg == null && c2.exists()) cfg = c2
+            dir = dir.parentFile
+        }
+        assertNotNull("config/packages.json not found", cfg)
+        val entries = parseConfig(cfg!!.readText())
+        val gsf = entries.filter { it.id == "gsf" }
+        assertEquals(listOf(12, 13, 14, 15, 16, 17), gsf.mapNotNull { it.android }.sorted())
+        assertTrue(entries.all { it.chunks.isNotEmpty() &&
+            it.chunks.all { c -> c.urls.size >= 2 && c.sha256.isNotEmpty() } })
+    }
     @Test fun summaryOk() = assertTrue(summary(listOf(Status.OK, Status.OK, Status.OK)).contains("齐全"))
+    @Test fun chunkValidationBadAndTruncated() {
+        val dir = Files.createTempDirectory("dustgo-test").toFile()
+        val f = File(dir, "part0"); f.writeBytes(byteArrayOf(1, 2, 3, 4))
+        val meta = ChunkMeta(4, sha256Hex(f), listOf("https://a/1"))
+        assertTrue(chunkValid(f, meta))
+        f.writeBytes(byteArrayOf(1, 2, 3))
+        assertFalse(chunkValid(f, meta))
+        f.writeBytes(byteArrayOf(9, 9, 9, 9))
+        assertFalse(chunkValid(f, meta))
+        dir.deleteRecursively()
+    }
+    @Test fun cacheDirVersioned() {
+        val a = PkgEntry("gms", "1", 1, "abcdef0123456789", emptyList(), null)
+        val b = PkgEntry("gms", "2", 1, "0123456789abcdef", emptyList(), null)
+        assertNotEquals(cacheDirName(a), cacheDirName(b))
+        assertEquals("gms-abcdef012345", cacheDirName(a))
+    }
+    @Test fun spaceCheck() {
+        val e = PkgEntry("gms", "1", 1000, "ab", emptyList(), null)
+        assertEquals(0L, spaceShortfall(e, 0, 2000))
+        assertEquals(500L, spaceShortfall(e, 0, 1500))
+        assertEquals(0L, spaceShortfall(e, 1000, 1000))
+    }
+    @Test fun certPinning() {
+        val google = PINNED_CERTS["gms"]!!.first()
+        assertTrue(verifyPackage("gms", "com.google.android.gms", listOf(google)))
+        assertFalse(verifyPackage("gms", "com.evil.fake", listOf(google)))
+        assertFalse(verifyPackage("gms", "com.google.android.gms", listOf("00".repeat(32))))
+        assertFalse(verifyPackage("gms", "com.google.android.gms", emptyList()))
+        assertTrue(verifyPackage("gbox", "com.gbox.android", listOf(PINNED_CERTS["gbox"]!!.first())))
+    }
+    @Test fun selfUpdateGate() {
+        val own = listOf("aa".repeat(32))
+        assertTrue(verifySelfUpdate("com.dustan.go", own, own))
+        assertFalse(verifySelfUpdate("com.dustan.go", listOf("bb".repeat(32)), own))
+        assertFalse(verifySelfUpdate("com.evil.go", own, own))
+    }
+    @Test fun releaseParse() {
+        val j = """{"tag_name":"v1.0.1","html_url":"https://github.com/x/y/releases/tag/v1.0.1",
+            "assets":[{"name":"DustGo-v1.0.1.apk","size":123,"browser_download_url":"https://github.com/dl",
+                        "url":"https://api.github.com/assets/1"}]}"""
+        val r = parseRelease(j)!!
+        assertEquals("1.0.1", r.version); assertEquals(2, r.apkUrls.size); assertEquals(123L, r.apkSize)
+        assertNull(parseRelease("""{"assets":[]}"""))
+        assertNull(parseRelease("""{"tag_name":"v1.0.1","assets":[]}"""))
+    }
+    @Test fun autoCheckDaily() {
+        val day = 24L * 60 * 60 * 1000
+        assertTrue(shouldAutoCheck(0, 0, day))
+        assertFalse(shouldAutoCheck(day, 0, day + 1000))
+        assertTrue(shouldAutoCheck(0, 0, 2 * day))
+    }
+    @Test fun connectErrorWording() {
+        assertTrue(connectError("dns").contains("域名解析"))
+        assertTrue(connectError("timeout").contains("超时"))
+        assertTrue(connectError("ssl").contains("证书"))
+    }
 }

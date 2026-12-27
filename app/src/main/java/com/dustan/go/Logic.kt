@@ -1,36 +1,48 @@
 package com.dustan.go
 
-enum class Status { OK, OUTDATED, MISSING, MISMATCH }
+import org.json.JSONObject
+import java.io.File
+import java.security.MessageDigest
+
+enum class Status { OK, OUTDATED, MISSING, MISMATCH, DISABLED, UNKNOWN, UNVERIFIED }
 
 data class ComponentDef(val id: String, val name: String, val pkg: String, val desc: String)
 val COMPONENTS = listOf(
     ComponentDef("gsf", "谷歌服务框架", "com.google.android.gsf", "三件套的基础，先装它"),
     ComponentDef("gms", "Play 服务", "com.google.android.gms", "谷歌应用运行靠它，版本太旧容易闪退、登不上"),
     ComponentDef("vending", "Play 商店", "com.android.vending", "下载和更新谷歌应用的地方"),
-    ComponentDef("gbox", "华为 Gbox 辅助", "com.gbox.android", "华为手机走 Gbox，不装三件套"),
+    ComponentDef("gbox", "华为 Gbox 辅助", "com.gbox.android", "华为 / 荣耀手机走 Gbox，不装三件套"),
 )
 
-/** API level -> Android release major (12..17; gsf packages verified per-release, minSdk == release API). */
-fun androidRelease(sdk: Int): Int = when (sdk) { 31, 32 -> 12; 33 -> 13; 34 -> 14; 35 -> 15; 36 -> 16; 37 -> 17; else -> if (sdk < 31) 11 else 17 }
+/** API level -> Android release major; 0 = not yet adapted (SDK > 37), 11 = below minimum. */
+fun androidRelease(sdk: Int): Int = when (sdk) { 31, 32 -> 12; 33 -> 13; 34 -> 14; 35 -> 15; 36 -> 16; 37 -> 17; else -> if (sdk < 31) 11 else 0 }
 
 fun leadingInt(v: String?): Int? = v?.trim()?.takeWhile { it.isDigit() }?.toIntOrNull()
+
+data class InstalledInfo(val version: String?, val enabled: Boolean)
 
 /**
  * Judge one component.
  * gsf: versionName is the Android release it was built for; must equal device release.
- * others: compare dotted version with recommended from config (null = no recommendation known).
+ * others: compare dotted version with recommended from config (null = cannot compare, never claim OK).
  */
-fun evaluate(id: String, installedVersion: String?, sdk: Int, recommended: String?): Pair<Status, String> {
-    if (installedVersion == null) return Status.MISSING to "没装"
+fun evaluate(id: String, installed: InstalledInfo?, sdk: Int, recommended: String?): Pair<Status, String> {
+    if (installed == null) return Status.MISSING to "没装"
+    if (!installed.enabled) return Status.DISABLED to "已停用，去开启"
+    val v = installed.version
+    if (v.isNullOrBlank()) return Status.UNKNOWN to "版本未知"
     if (id == "gsf") {
-        val built = leadingInt(installedVersion)
+        val built = leadingInt(v) ?: return Status.UNKNOWN to "版本未知 · $v"
         val rel = androidRelease(sdk)
-        return if (built != null && built != rel) Status.MISMATCH to "版本与安卓 $rel 不匹配"
-        else Status.OK to "已装 · $installedVersion"
+        if (rel == 0) return Status.UNKNOWN to "暂未适配当前安卓版本"
+        return if (built != rel) Status.MISMATCH to "版本与安卓 $rel 不匹配"
+        else Status.OK to "已装 · $v"
     }
-    if (recommended != null && compareVersion(installedVersion, recommended) < 0)
-        return Status.OUTDATED to "版本偏旧 · $installedVersion，建议更新到 $recommended"
-    return Status.OK to "已装 · $installedVersion"
+    if (id == "gbox") return Status.OK to "已装 · $v"
+    if (recommended == null) return Status.UNVERIFIED to "已装 · $v，暂时无法比对版本"
+    if (compareVersion(v, recommended) < 0)
+        return Status.OUTDATED to "版本偏旧 · $v，建议更新到 $recommended"
+    return Status.OK to "已装 · $v"
 }
 
 fun compareVersion(a: String, b: String): Int {
@@ -43,8 +55,10 @@ fun compareVersion(a: String, b: String): Int {
     return 0
 }
 
-fun summary(statuses: List<Status>): String {
+fun summary(statuses: List<Status>, huaweiLike: Boolean = false): String {
     val bad = statuses.count { it != Status.OK }
+    if (huaweiLike) return if (bad == 0) "Gbox 已装好。可以点连通测试确认能不能打开谷歌。"
+        else "华为 / 荣耀手机走 Gbox，点下面一步步装，装完回来自动复检打勾。"
     return if (bad == 0) "三件套齐全，版本匹配。可以点连通测试确认能不能打开谷歌。"
     else "还差 $bad 项，点下面一步步补齐，装完回来自动复检打勾。"
 }
@@ -59,31 +73,127 @@ fun brandOf(manufacturer: String, brand: String): Brand {
     }
 }
 
-/** Free subscription expires on the 1st: remind on the 1st and in the last 3 days of a month. */
+/** Free subscription expires on the 1st: remind on the 1st and in the last 3 days of a month. Wording stays neutral. */
 fun expiryReminder(dayOfMonth: Int, daysInMonth: Int): String? = when {
-    dayOfMonth == 1 -> "今天是 1 号，免费订阅已到期，请回站内重新领取当月链接。"
+    dayOfMonth == 1 -> "今天是 1 号，本月免费订阅需要重新领取，请回站内领取当月链接。"
     dayOfMonth > daysInMonth - 3 -> "免费订阅每月 1 号到期，到期后请回站内重新领取当月链接。"
     else -> null
 }
 
-data class PkgEntry(val id: String, val version: String, val size: Long, val sha256: String, val chunks: List<String>, val android: Int?)
+data class ChunkMeta(val size: Long, val sha256: String, val urls: List<String>)
+data class PkgEntry(val id: String, val version: String, val size: Long, val sha256: String,
+                    val chunks: List<ChunkMeta>, val android: Int?)
 
-/** Minimal parser for our own config/packages.json schema (no external JSON lib). */
+/** Parse config/packages.json (v2 chunk objects; legacy string chunks still accepted). Throws on malformed JSON. */
 fun parseConfig(json: String): List<PkgEntry> {
+    val arr = JSONObject(json).optJSONArray("packages") ?: return emptyList()
     val out = mutableListOf<PkgEntry>()
-    val objRe = Regex("\\{[^{}]*\"id\"[^{}]*\\}")
-    for (m in objRe.findAll(json)) {
-        val o = m.value
-        fun str(k: String) = Regex("\"$k\"\\s*:\\s*\"([^\"]*)\"").find(o)?.groupValues?.get(1)
-        fun num(k: String) = Regex("\"$k\"\\s*:\\s*(\\d+)").find(o)?.groupValues?.get(1)?.toLongOrNull()
-        val id = str("id") ?: continue
-        val chunks = Regex("\"chunks\"\\s*:\\s*\\[([^]]*)]").find(o)?.groupValues?.get(1)
-            ?.let { Regex("\"([^\"]+)\"").findAll(it).map { g -> g.groupValues[1] }.toList() } ?: emptyList()
-        out += PkgEntry(id, str("version") ?: "", num("size") ?: 0L, str("sha256") ?: "", chunks, num("android")?.toInt())
+    for (i in 0 until arr.length()) {
+        val o = arr.optJSONObject(i) ?: continue
+        val id = o.optString("id"); if (id.isBlank()) continue
+        val chunks = mutableListOf<ChunkMeta>()
+        val ca = o.optJSONArray("chunks")
+        if (ca != null) for (j in 0 until ca.length()) {
+            val c = ca.opt(j)
+            when (c) {
+                is String -> chunks += ChunkMeta(0, "", listOf(c))
+                is JSONObject -> {
+                    val urls = mutableListOf<String>()
+                    val ua = c.optJSONArray("urls")
+                    if (ua != null) for (k in 0 until ua.length()) ua.optString(k).takeIf { it.isNotBlank() }?.let(urls::add)
+                    if (urls.isNotEmpty()) chunks += ChunkMeta(c.optLong("size"), c.optString("sha256"), urls)
+                }
+            }
+        }
+        out += PkgEntry(id, o.optString("version"), o.optLong("size"), o.optString("sha256"),
+            chunks, if (o.has("android")) o.optInt("android") else null)
     }
     return out
 }
 
-/** Pick the package entry for this device: gsf is per-Android-release, others single entry. */
+/** Pick the package entry for this device: gsf must carry an android field matching this release exactly. */
 fun pickEntry(entries: List<PkgEntry>, id: String, sdk: Int): PkgEntry? =
-    entries.firstOrNull { it.id == id && (it.android == null || it.android == androidRelease(sdk)) }
+    if (id == "gsf") entries.firstOrNull { it.id == id && it.android != null && it.android == androidRelease(sdk) }
+    else entries.firstOrNull { it.id == id && (it.android == null || it.android == androidRelease(sdk)) }
+
+/** Pinned signer certificate SHA-256 fingerprints, extracted from the packages we distribute. */
+val PINNED_CERTS: Map<String, Set<String>> = mapOf(
+    // Google Inc. Android signer + rotated signer (both present in gsf/gms/vending packages)
+    "gsf" to setOf("f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83",
+                   "7ce83c1b71f3d572fed04c8d40c5cb10ff75e6d87d9df6fbd53f0468c2905053"),
+    "gms" to setOf("f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83",
+                   "7ce83c1b71f3d572fed04c8d40c5cb10ff75e6d87d9df6fbd53f0468c2905053"),
+    "vending" to setOf("f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83",
+                   "7ce83c1b71f3d572fed04c8d40c5cb10ff75e6d87d9df6fbd53f0468c2905053"),
+    "gbox" to setOf("2f1a26c7225d085cde5267dc91556dd2c7d19bdc8cffee58e95bbfd39ac697ae"),
+    "gspace" to setOf("f2a709425d4aed49167a01f935ba8854015fe208663f0618531fde413d4dea0d"),
+)
+val EXPECTED_PKG = mapOf("gsf" to "com.google.android.gsf", "gms" to "com.google.android.gms",
+    "vending" to "com.android.vending", "gbox" to "com.gbox.android", "gspace" to "com.gspace.android")
+
+/** Install gate: archive package name must match and every current signer must be pinned for this id. */
+fun verifyPackage(id: String, archivePkg: String?, certSha256: List<String>): Boolean {
+    val pinned = PINNED_CERTS[id] ?: return false
+    if (archivePkg != EXPECTED_PKG[id]) return false
+    if (certSha256.isEmpty()) return false
+    return certSha256.all { it.lowercase() in pinned }
+}
+
+/** Self-update gate: same package, signer identical to the running app's signer set. */
+fun verifySelfUpdate(archivePkg: String?, certSha256: List<String>, ownCertSha256: List<String>): Boolean =
+    archivePkg == "com.dustan.go" && certSha256.isNotEmpty() && ownCertSha256.isNotEmpty() &&
+        certSha256.map { it.lowercase() }.toSet() == ownCertSha256.map { it.lowercase() }.toSet()
+
+fun sha256Hex(file: File): String {
+    val d = MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { val buf = ByteArray(1 shl 16)
+        while (true) { val n = it.read(buf); if (n < 0) break; d.update(buf, 0, n) } }
+    return d.digest().joinToString("") { "%02x".format(it) }
+}
+
+/** A cached chunk is reusable only if size and hash both match the manifest (when known). */
+fun chunkValid(file: File, meta: ChunkMeta): Boolean {
+    if (!file.exists() || file.length() == 0L) return false
+    if (meta.size > 0 && file.length() != meta.size) return false
+    if (meta.sha256.isNotEmpty() && !sha256Hex(file).equals(meta.sha256, true)) return false
+    return true
+}
+
+fun cacheDirName(entry: PkgEntry): String = "${entry.id}-${entry.sha256.take(12)}"
+
+/** Bytes still needed on disk: chunks + assembled APK ≈ 2× package, minus valid chunks already held. */
+fun spaceShortfall(entry: PkgEntry, validChunkBytes: Long, freeBytes: Long): Long {
+    val need = entry.size * 2 - validChunkBytes
+    return if (freeBytes >= need) 0 else need - freeBytes
+}
+
+/** Daily auto update check gate. */
+fun shouldAutoCheck(lastCheckMs: Long, snoozeUntilMs: Long, nowMs: Long): Boolean =
+    nowMs >= snoozeUntilMs && nowMs - lastCheckMs >= 24L * 60 * 60 * 1000
+
+data class ReleaseInfo(val version: String, val pageUrl: String, val apkUrls: List<String>, val apkSize: Long)
+
+/** Parse GitHub releases/latest JSON; null when tag or APK asset is missing (caller shows 检查失败). */
+fun parseRelease(json: String): ReleaseInfo? {
+    val o = JSONObject(json)
+    val tag = o.optString("tag_name").removePrefix("v").trim()
+    if (tag.isBlank()) return null
+    val assets = o.optJSONArray("assets") ?: return null
+    for (i in 0 until assets.length()) {
+        val a = assets.optJSONObject(i) ?: continue
+        if (a.optString("name").endsWith(".apk")) {
+            val urls = listOf(a.optString("browser_download_url"), a.optString("url")).filter { it.isNotBlank() }
+            if (urls.isEmpty()) return null
+            return ReleaseInfo(tag, o.optString("html_url"), urls, a.optLong("size"))
+        }
+    }
+    return null
+}
+
+/** Connectivity failure wording by cause. */
+fun connectError(kind: String): String = when (kind) {
+    "dns" -> "测速不通过（域名解析失败），请确认加速已开启、节点已选好后重试。"
+    "timeout" -> "测速不通过（连接超时），请确认加速已开启、节点已选好后重试。"
+    "ssl" -> "测速不通过（证书校验失败），请确认加速已开启、节点已选好后重试。"
+    else -> "测速不通过，请确认加速已开启、节点已选好后重试。"
+}
