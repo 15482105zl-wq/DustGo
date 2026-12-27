@@ -1,9 +1,13 @@
 package com.dustan.go
 
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
 
 class LogicTest {
     private fun info(v: String?, enabled: Boolean = true) = InstalledInfo(v, enabled)
@@ -87,7 +91,10 @@ class LogicTest {
         val gsf = entries.filter { it.id == "gsf" }
         assertEquals(listOf(12, 13, 14, 15, 16, 17), gsf.mapNotNull { it.android }.sorted())
         assertTrue(entries.all { it.chunks.isNotEmpty() &&
-            it.chunks.all { c -> c.urls.size >= 2 && c.sha256.isNotEmpty() } })
+            it.chunks.all { c -> c.urls.size >= 4 && c.sha256.isNotEmpty() } })
+        assertTrue("repo config must pass strict validation", isValidConfig(entries))
+        assertTrue(entries.all { e -> e.chunks.all { c ->
+            JSDELIVR_HOSTS.all { h -> c.urls.any { it.contains(h) } } } })
     }
     @Test fun summaryOk() = assertTrue(summary(listOf(Status.OK, Status.OK, Status.OK)).contains("齐全"))
     @Test fun chunkValidationBadAndTruncated() {
@@ -214,5 +221,53 @@ class LogicTest {
     @Test fun playProbeOnlyMeasured204() {
         assertTrue(playProbeOk(204))
         assertFalse(playProbeOk(200)); assertFalse(playProbeOk(403)); assertFalse(playProbeOk(451))
+    }
+
+    // ---- 1.0.3 review items A,B,D,F ----
+    @Test fun serialGateOneWriterAcrossCancelRestart() = runBlocking {
+        val gate = SerialGate()
+        val active = AtomicInteger(0); val maxActive = AtomicInteger(0)
+        val completed = mutableListOf<Int>()
+        fun start(n: Int) = launch {
+            gate.run {
+                val now = active.incrementAndGet()
+                maxActive.accumulateAndGet(now) { a, b -> maxOf(a, b) }
+                try { delay(300); synchronized(completed) { completed += n } }
+                finally { active.decrementAndGet() }
+            }
+        }
+        val j1 = start(1); delay(50)
+        val j2 = start(2); delay(50)
+        j1.cancel(); val j3 = start(3); j2.cancel()
+        j3.join(); j1.join(); j2.join()
+        assertEquals(1, maxActive.get())
+        assertEquals(listOf(3), completed)
+    }
+    @Test fun snoozeQuietsAutoDialogThisLaunchOnly() {
+        assertTrue(shouldShowUpdateDialog(auto = true, dismissedThisVersion = false, snoozedThisLaunch = false))
+        assertFalse(shouldShowUpdateDialog(auto = true, dismissedThisVersion = false, snoozedThisLaunch = true))
+        assertFalse(shouldShowUpdateDialog(auto = true, dismissedThisVersion = true, snoozedThisLaunch = false))
+        assertTrue(shouldShowUpdateDialog(auto = false, dismissedThisVersion = true, snoozedThisLaunch = true))
+    }
+    @Test fun validConfigStrictHashAndSize() {
+        fun e(id: String, size: Long = 10, sha: String = "ab",
+              chunk: ChunkMeta = ChunkMeta(10, "aa", listOf("https://a/1"))) =
+            PkgEntry(id, "1", size, sha, listOf(chunk), null)
+        val good = listOf(e("gsf"), e("gms"), e("vending"))
+        assertTrue(isValidConfig(good))
+        assertFalse(isValidConfig(listOf(e("gsf", sha = ""), e("gms"), e("vending"))))
+        assertFalse(isValidConfig(listOf(e("gsf", size = 0), e("gms"), e("vending"))))
+        assertFalse(isValidConfig(listOf(e("gsf"), e("gms", chunk = ChunkMeta(10, "", listOf("https://a/1"))), e("vending"))))
+        assertFalse(isValidConfig(listOf(e("gsf"), e("gms"), e("vending", chunk = ChunkMeta(0, "aa", listOf("https://a/1"))))))
+    }
+    @Test fun jsDelivrThreeHostsAndUpdateIndex() {
+        val urls = expandJsDelivr("https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/x/part000")
+        assertEquals(JSDELIVR_HOSTS.map { "https://$it/gh/15482105zl-wq/DustGo@packages/x/part000" }, urls)
+        assertEquals(4, CONFIG_URLS.size); assertEquals(4, UPDATE_INDEX_URLS.size)
+        val info = parseUpdateIndex("""{"version":"1.0.3","size":123,"sha256":"ab"}""")!!
+        assertEquals("1.0.3", info.version); assertEquals(123L, info.apkSize); assertEquals("ab", info.apkSha256)
+        assertEquals(5, info.apkUrls.size)
+        assertTrue(JSDELIVR_HOSTS.all { h -> info.apkUrls.any { it.contains(h) } })
+        assertNull(parseUpdateIndex("""{"size":1}"""))
     }
 }

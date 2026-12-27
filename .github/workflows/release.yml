@@ -22,18 +22,41 @@ jobs:
             --ks-key-alias "$KEY_ALIAS" --out DustGo-${GITHUB_REF_NAME}.apk \
             app/build/outputs/apk/release/app-release-unsigned.apk
           $BT/apksigner verify --print-certs DustGo-${GITHUB_REF_NAME}.apk
+      - name: Sync update mirror branch (jsDelivr multi-host self-update)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK="DustGo-${GITHUB_REF_NAME}.apk"
+          VER="${GITHUB_REF_NAME#v}"
+          rm -rf /tmp/mirror && mkdir -p /tmp/mirror
+          cp "$APK" /tmp/mirror/dustgo.apk
+          python3 - "$VER" "$APK" <<'PYEOF'
+          import hashlib, json, os, sys
+          ver, apk = sys.argv[1], sys.argv[2]
+          data = open(apk, 'rb').read()
+          json.dump({"version": ver, "size": len(data),
+                     "sha256": hashlib.sha256(data).hexdigest()},
+                    open('/tmp/mirror/index.json', 'w'))
+          PYEOF
+          cd /tmp/mirror
+          git init -q -b mirror
+          git config user.name "dustgo-ci"; git config user.email "ci@dustgo.local"
+          git add dustgo.apk index.json
+          git commit -qm "DustGo $VER update mirror"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:mirror
+          curl -s "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@mirror/index.json" || true
+          curl -s "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@mirror/dustgo.apk" || true
       - uses: softprops/action-gh-release@v2
         with:
           files: DustGo-*.apk
           body: |
             DustGo ${{ github.ref_name }}：谷歌框架助手，最低安卓 12。
 
-            - 修复应用内更新：点「稍后提示」后下次打开会再弹窗提醒；杀掉应用重开后点「立即更新」能正常下载，不再直接报下载失败
-            - 更新下载刚开始就能取消，检查中与下载中分开显示；取消后马上重新下载不再状态错乱
-            - 网络变化后连通测试旧结果会清除（补网络状态权限）；Play 域名测速只认实测的正常返回
-            - 清单还没读到时首页不再误报还差几项；已停用的组件提示去开启、不再给下载按钮
-            - 下载记住上次成功的源，下一块优先用它；清单地址返回坏内容时自动换备用地址；下载地址只允许 https
-            - 免费订阅第①步按网站真实路径写清：进网站点「网络加速」卡片，在页面底部领取
+            - 下载地址补齐 jsDelivr 三个域名（cdn/fastly/gcore）加 GitHub 兜底：安装包分块、清单、应用内更新都走多域名轮换，国内关加速也能直链下载（与 DustSkip/DustOra 同一条路）
+            - 连续取消又马上重新下载不再互相干扰：每个安装包和自更新各加一把锁，同一时间只有一个任务在写文件
+            - 点「稍后提示」后本次打开不再反复弹窗，下次打开照常提醒；手动检查更新不受影响
+            - 清单读取失败或正在读取时，下载按钮处直接写明状态并给重试
+            - 清单校验加强：每个包和每一块都必须带哈希和大小，缺一项自动换备用地址；自更新下载也校验哈希
       - name: Remove temporary keystore
         if: always()
         run: rm -f /tmp/dustgo.jks

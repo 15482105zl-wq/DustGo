@@ -222,11 +222,19 @@ fun statusColor(s: Status) = when (s) {
                 MainBtn("继续安装") { vm.installReady(c.id) }
             } else if (shouldShowDownload(st.first)) {
                 Spacer(Modifier.height(8.dp))
-                MainBtn("直链下载并安装") {
-                    val entry = pickEntry(vm.entries, c.id, sdk)
-                    if (entry == null || entry.chunks.isEmpty())
-                        vm.downloads[c.id] = DlState(msg = "安装包清单还没更新好，请稍后再试，或到网站谷歌框架专区下载。")
-                    else vm.startDownload(entry)
+                when (vm.configState) {
+                    ConfigState.FAILED -> {
+                        Text("清单读取失败，请点重试", fontSize = 13.sp, color = Red)
+                        Spacer(Modifier.height(6.dp)); MainBtn("重试") { vm.loadConfig() }
+                    }
+                    ConfigState.LOADING ->
+                        Text("清单正在读取", fontSize = 13.sp, color = Sub)
+                    ConfigState.OK -> MainBtn("直链下载并安装") {
+                        val entry = pickEntry(vm.entries, c.id, sdk)
+                        if (entry == null || entry.chunks.isEmpty())
+                            vm.downloads[c.id] = DlState(msg = "安装包清单还没更新好，请稍后再试，或到网站谷歌框架专区下载。")
+                        else vm.startDownload(entry)
+                    }
                 }
             }
         }
@@ -262,13 +270,13 @@ fun statusColor(s: Status) = when (s) {
     }
 }
 
-private fun probe(url: String, okCodes: IntRange): Int {
+private fun probe(url: String): Int {
     val c = URL(url).openConnection() as HttpURLConnection
     try {
         c.connectTimeout = 8000; c.readTimeout = 8000; c.instanceFollowRedirects = false
         c.setRequestProperty("User-Agent", UA)
         val code = c.responseCode
-        if (code !in okCodes) throw IllegalStateException("HTTP $code")
+        if (!playProbeOk(code)) throw IllegalStateException("HTTP $code") // measured 204, see report
         return code
     } finally { c.disconnect() }
 }
@@ -277,8 +285,8 @@ private fun probe(url: String, okCodes: IntRange): Int {
 fun testGoogle(): String {
     val t0 = System.currentTimeMillis()
     return try {
-        probe("https://www.google.com/generate_204", 204..204)
-        probe("https://play.googleapis.com/generate_204", 204..204) // measured 204, see report
+        probe("https://www.google.com/generate_204")
+        probe("https://play.googleapis.com/generate_204")
         "测速通过（${System.currentTimeMillis() - t0} 毫秒），可以打开谷歌。"
     } catch (e: UnknownHostException) { connectError("dns") }
     catch (e: SocketTimeoutException) { connectError("timeout") }

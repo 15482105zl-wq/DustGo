@@ -11,7 +11,9 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -41,6 +43,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val downloads = mutableStateMapOf<String, DlState>()
     private val jobs = mutableMapOf<String, Job>()
     private val dlGuards = mutableMapOf<String, GenerationGuard>()
+    private val dlGates = mutableMapOf<String, SerialGate>() // one writer per package, cancel+restart safe
 
     // ---- update ----
     var updateInfo by mutableStateOf<ReleaseInfo?>(null); private set
@@ -54,7 +57,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var updateJob: Job? = null
     private var checkJob: Job? = null
     private val updateGuard = GenerationGuard()
+    private val updateGate = SerialGate() // self-update has its own lock
     private var autoCheckedThisLaunch = false
+    private var snoozedThisLaunch = false // 稍后提示: no auto re-pop this launch, next launch pops again
 
     init {
         // Known newer version: show on the Mine row and pop the dialog on launch
@@ -86,9 +91,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val gen = guard.next()
         val old = jobs[entry.id]
         downloads[entry.id] = DlState(busy = true, msg = "准备下载…")
+        val gate = dlGates.getOrPut(entry.id) { SerialGate() }
         jobs[entry.id] = viewModelScope.launch {
             old?.cancelAndJoin() // never two writers on the same tmp files
             if (!guard.isCurrent(gen)) return@launch
+            gate.run { // serializes even if an earlier cancelled task is still unwinding
             try {
                 val result = downloadPackage(ctx.cacheDir, entry) { f, m ->
                     withContext(Dispatchers.Main) {
@@ -96,12 +103,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             downloads[entry.id] = DlState(busy = true, fraction = f, msg = m)
                     }
                 }
-                if (!guard.isCurrent(gen)) return@launch
+                if (!guard.isCurrent(gen)) return@run
                 when (result) {
                     is DlResult.Failed -> downloads[entry.id] = DlState(msg = result.message)
                     is DlResult.Ready -> {
                         val info = withContext(Dispatchers.IO) { archiveInfo(ctx, result.apk) }
-                        if (!guard.isCurrent(gen)) return@launch
+                        if (!guard.isCurrent(gen)) return@run
                         if (info == null || !verifyPackage(entry.id, info.first, info.second)) {
                             result.apk.parentFile?.deleteRecursively()
                             downloads[entry.id] = DlState(msg = "安装包包名或签名对不上，已拒绝安装并清掉文件，请重新下载。")
@@ -121,6 +128,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (guard.isCurrent(gen))
                     downloads[entry.id] = DlState(msg = "已取消下载，已下载的块会保留。")
                 throw e
+            }
             }
         }
     }
@@ -149,12 +157,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         checkUpdate(auto = true)
     }
 
-    /** Fetch latest release info; null on any failure. Caller handles state. */
-    private suspend fun fetchLatest(): ReleaseInfo? = withContext(Dispatchers.IO) {
-        runCatching {
-            parseRelease(fetchText(listOf(
-                "https://api.github.com/repos/15482105zl-wq/DustGo/releases/latest")))
-        }.getOrNull()
+    /**
+     * Fetch latest release info from all routes in parallel: mirror index on the three
+     * jsDelivr hosts + raw, plus GitHub API. Highest version wins (stale edge cache on
+     * one host cannot hide a newer release); ties prefer more download urls.
+     */
+    private suspend fun fetchLatest(): ReleaseInfo? = coroutineScope {
+        val t = System.currentTimeMillis()
+        val jobs = UPDATE_INDEX_URLS.map { u ->
+            async(Dispatchers.IO) { runCatching { parseUpdateIndex(fetchText(listOf("$u?t=$t"))) }.getOrNull() }
+        } + async(Dispatchers.IO) {
+            runCatching { parseRelease(fetchText(listOf(
+                "https://api.github.com/repos/15482105zl-wq/DustGo/releases/latest"))) }.getOrNull()
+        }
+        jobs.mapNotNull { it.await() }.maxWithOrNull { a, b ->
+            val c = compareVersion(a.version, b.version)
+            if (c != 0) c else a.apkUrls.size - b.apkUrls.size
+        }
     }
 
     private fun applyLatest(info: ReleaseInfo, auto: Boolean) {
@@ -164,7 +183,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             prefs.edit().putString("known_latest", info.version).apply()
             val dismissed = prefs.getString("dismissed_update", "") == info.version
             if (!auto) updateMsg = "有新版本 ${info.version}（当前 ${BuildConfig.VERSION_NAME}），点「立即更新」在应用内下载安装。"
-            if (!auto || !dismissed) showUpdateDialog = true
+            if (shouldShowUpdateDialog(auto, dismissed, snoozedThisLaunch)) showUpdateDialog = true
         } else {
             updateInfo = null; showUpdateDialog = false
             prefs.edit().remove("known_latest").apply()
@@ -192,6 +211,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissUpdateDialog(neverThisVersion: Boolean) {
         showUpdateDialog = false
+        if (!neverThisVersion) snoozedThisLaunch = true // 稍后提示: quiet until next launch
         if (neverThisVersion) updateInfo?.let {
             prefs.edit().putString("dismissed_update", it.version).apply() }
     }
@@ -204,28 +224,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         showUpdateDialog = false; updateDownloading = true; updateFraction = 0f
         updateMsg = "正在下载新版 ${info.version}…"
         updateJob = viewModelScope.launch {
+            old?.cancelAndJoin()
+            if (!updateGuard.isCurrent(gen)) return@launch
+            updateGate.run { // one self-update writer at a time, cancel+restart safe
             try {
-                old?.cancelAndJoin()
-                if (!updateGuard.isCurrent(gen)) return@launch
                 // Known version restored from prefs has no APK urls: fetch first, then download.
                 var cur = info
                 if (updateAction(cur, BuildConfig.VERSION_NAME) == UpdateAction.FETCH_THEN_DOWNLOAD) {
                     updateMsg = "正在获取新版下载地址…"
                     checkJob?.cancelAndJoin()
                     val fresh = fetchLatest()
-                    if (!updateGuard.isCurrent(gen)) return@launch
+                    if (!updateGuard.isCurrent(gen)) return@run
                     if (fresh == null || fresh.apkUrls.isEmpty() ||
                         compareVersion(fresh.version, BuildConfig.VERSION_NAME) <= 0) {
                         updateDownloading = false
                         updateMsg = "获取新版下载地址失败，请检查网络后重试。"
-                        return@launch
+                        return@run
                     }
                     applyLatest(fresh, auto = true); showUpdateDialog = false
                     cur = fresh
                     updateMsg = "正在下载新版 ${cur.version}…"
                 }
                 val dst = File(File(ctx.cacheDir, "updates"), "DustGo-${cur.version}.apk")
-                when (val result = downloadSingle(dst, cur.apkUrls, cur.apkSize) { f, m ->
+                when (val result = downloadSingle(dst, cur.apkUrls, cur.apkSize, cur.apkSha256) { f, m ->
                     withContext(Dispatchers.Main) {
                         if (updateGuard.isCurrent(gen)) { updateFraction = f; updateMsg = m }
                     } }) {
@@ -234,7 +255,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     is DlResult.Ready -> {
                         val arch = withContext(Dispatchers.IO) { archiveInfo(ctx, result.apk) }
                         val own = withContext(Dispatchers.IO) { ownCerts(ctx) }
-                        if (!updateGuard.isCurrent(gen)) return@launch
+                        if (!updateGuard.isCurrent(gen)) return@run
                         updateDownloading = false
                         if (arch == null || !verifySelfUpdate(arch.first, arch.second, own)) {
                             result.apk.delete()
@@ -254,6 +275,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     updateDownloading = false; updateMsg = "已取消下载新版。"
                 }
                 throw e
+            }
             }
         }
     }

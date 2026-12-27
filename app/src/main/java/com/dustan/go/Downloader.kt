@@ -20,10 +20,14 @@ import java.net.URL
 import java.security.MessageDigest
 
 const val UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
-val CONFIG_URLS = listOf(
-    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@main/config/packages.json",
-    "https://raw.githubusercontent.com/15482105zl-wq/DustGo/main/config/packages.json",
-)
+val CONFIG_URLS = expandJsDelivr(
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@main/config/packages.json") +
+    "https://raw.githubusercontent.com/15482105zl-wq/DustGo/main/config/packages.json"
+
+/** Self-update index on the mirror branch (dustgo.apk + index.json, synced by release CI). */
+val UPDATE_INDEX_URLS = expandJsDelivr(
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@mirror/index.json") +
+    "https://raw.githubusercontent.com/15482105zl-wq/DustGo/mirror/index.json"
 
 /** Last host that actually served bytes; preferred for the next chunk/file. */
 object PreferredSource { @Volatile var host: String? = null }
@@ -166,7 +170,7 @@ suspend fun downloadPackage(
 
 /** Single-file download (self-update APK) with dual-URL fallback and progress. */
 suspend fun downloadSingle(
-    dst: File, urls: List<String>, expectedSize: Long,
+    dst: File, urls: List<String>, expectedSize: Long, expectedSha256: String = "",
     onProgress: suspend (Float, String) -> Unit,
 ): DlResult = withContext(Dispatchers.IO) {
     try {
@@ -193,6 +197,9 @@ suspend fun downloadSingle(
                 } finally { c.disconnect() }
                 if (tmp.length() == 0L || (expectedSize > 0 && tmp.length() != expectedSize)) {
                     tmp.delete(); throw IOException("size mismatch") }
+                if (expectedSha256.isNotBlank() &&
+                    !sha256Hex(tmp).equals(expectedSha256, true)) {
+                    tmp.delete(); throw IOException("sha256 mismatch") }
                 renameChecked(tmp, dst); PreferredSource.host = hostOf(url)
                 return@withContext DlResult.Ready(dst)
             } catch (e: CancellationException) { throw e }

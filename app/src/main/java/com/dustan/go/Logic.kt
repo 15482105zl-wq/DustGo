@@ -1,5 +1,7 @@
 package com.dustan.go
 
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
@@ -97,6 +99,24 @@ fun shouldShowKnownUpdateDialog(knownVersion: String?, currentVersion: String, d
     !knownVersion.isNullOrBlank() && compareVersion(knownVersion, currentVersion) > 0 &&
         dismissedVersion != knownVersion
 
+/**
+ * Serial gate: at most one holder runs at a time, even across cancel+restart.
+ * A cancelled holder releases the lock as it unwinds; a cancelled waiter never enters.
+ * One gate per package id, one separate gate for self-update.
+ */
+class SerialGate {
+    private val mutex = Mutex()
+    suspend fun <T> run(block: suspend () -> T): T = mutex.withLock { block() }
+}
+
+/**
+ * Update dialog after a check: manual checks always pop; auto checks pop unless the
+ * user dismissed this version for good or tapped 稍后提示 earlier in this launch
+ * (next launch pops again via the known-version path).
+ */
+fun shouldShowUpdateDialog(auto: Boolean, dismissedThisVersion: Boolean, snoozedThisLaunch: Boolean): Boolean =
+    !auto || (!dismissedThisVersion && !snoozedThisLaunch)
+
 /** Generation guard: a restarted task invalidates the previous one's state writes. */
 class GenerationGuard {
     @Volatile private var gen = 0
@@ -117,13 +137,25 @@ fun orderUrls(urls: List<String>, preferredHost: String?): List<String> {
     return https.sortedByDescending { hostOf(it) == preferredHost }
 }
 
-/** A config is usable only if it carries the core components with chunks. */
+/**
+ * A config is usable only if it carries the core components and every package/chunk
+ * has a non-empty sha256 and size > 0; anything missing falls through to the next source.
+ */
 fun isValidConfig(entries: List<PkgEntry>): Boolean {
     if (entries.isEmpty()) return false
     val ids = entries.map { it.id }.toSet()
     if (!ids.containsAll(listOf("gsf", "gms", "vending"))) return false
-    return entries.all { it.chunks.isNotEmpty() && it.chunks.all { c -> httpsOnly(c.urls).isNotEmpty() } }
+    return entries.all { e ->
+        e.sha256.isNotBlank() && e.size > 0 && e.chunks.isNotEmpty() &&
+            e.chunks.all { c -> c.sha256.isNotBlank() && c.size > 0 && httpsOnly(c.urls).isNotEmpty() }
+    }
 }
+
+/** jsDelivr serves the same gh path from three hosts; expand a cdn url to all three. */
+val JSDELIVR_HOSTS = listOf("cdn.jsdelivr.net", "fastly.jsdelivr.net", "gcore.jsdelivr.net")
+fun expandJsDelivr(url: String): List<String> =
+    if ("cdn.jsdelivr.net" in url) JSDELIVR_HOSTS.map { url.replace("cdn.jsdelivr.net", it) }
+    else listOf(url)
 
 /** play.googleapis.com/generate_204 measured 204 on a working Google network (2026-12-28, curl). */
 fun playProbeOk(code: Int): Boolean = code == 204
@@ -236,7 +268,8 @@ fun spaceShortfall(entry: PkgEntry, validChunkBytes: Long, freeBytes: Long): Lon
 fun shouldAutoCheck(lastCheckMs: Long, snoozeUntilMs: Long, nowMs: Long): Boolean =
     nowMs >= snoozeUntilMs && nowMs - lastCheckMs >= 24L * 60 * 60 * 1000
 
-data class ReleaseInfo(val version: String, val pageUrl: String, val apkUrls: List<String>, val apkSize: Long)
+data class ReleaseInfo(val version: String, val pageUrl: String, val apkUrls: List<String>,
+                       val apkSize: Long, val apkSha256: String = "")
 
 /** Parse GitHub releases/latest JSON; null when tag or APK asset is missing (caller shows 检查失败). */
 fun parseRelease(json: String): ReleaseInfo? {
@@ -253,6 +286,21 @@ fun parseRelease(json: String): ReleaseInfo? {
         }
     }
     return null
+}
+
+/**
+ * Parse mirror-branch update index ({version,size,sha256}); APK urls span the three
+ * jsDelivr hosts + GitHub raw + Release asset, same multi-host route DustSkip/DustOra use.
+ */
+fun parseUpdateIndex(json: String): ReleaseInfo? {
+    val o = JSONObject(json)
+    val version = o.optString("version").removePrefix("v").trim()
+    if (version.isBlank()) return null
+    val urls = expandJsDelivr("https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@mirror/dustgo.apk") +
+        listOf("https://raw.githubusercontent.com/15482105zl-wq/DustGo/mirror/dustgo.apk",
+               "https://github.com/15482105zl-wq/DustGo/releases/download/v$version/DustGo-v$version.apk")
+    return ReleaseInfo(version, "https://github.com/15482105zl-wq/DustGo/releases/tag/v$version",
+        urls, o.optLong("size"), o.optString("sha256"))
 }
 
 /** Connectivity failure wording by cause. */
