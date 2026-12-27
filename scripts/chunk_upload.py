@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Split a package APK into 8MB chunks for the `packages` orphan branch (jsDelivr, 20MB/file limit).
 Usage: chunk_upload.py <id> <version> <apk> [android_release]
-Prints the config/packages.json entry (per-chunk size+sha256, jsDelivr + GitHub raw dual URLs);
+Prints the config/packages.json entry (per-chunk size+sha256, cdn/fastly/gcore jsDelivr + GitHub raw four URLs);
 chunk files land in ./packages-out/<id>-<version>[-a<android>]/.
 Play services must be a single installable APK per variant - never ship the raw zip to users.
 Streaming: never holds the whole APK in memory."""
@@ -31,6 +31,8 @@ def main():
             rel = f'{os.path.basename(outdir)}/{name}'
             chunks.append({'size': csize, 'sha256': ch.hexdigest(), 'urls': [
                 f'https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/{rel}',
+                f'https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/{rel}',
+                f'https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/{rel}',
                 f'https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/{rel}']})
             idx += 1
     entry = {'id': pid, 'version': version, 'size': total,

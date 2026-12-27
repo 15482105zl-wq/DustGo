@@ -14,9 +14,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.net.HttpURLConnection
+import java.util.Collections
 
 /** True while the activity is in foreground; set from MainActivity onResume/onPause. */
 object Foreground { @Volatile var isForeground = false }
@@ -162,18 +166,43 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * jsDelivr hosts + raw, plus GitHub API. Highest version wins (stale edge cache on
      * one host cannot hide a newer release); ties prefer more download urls.
      */
+    /**
+     * Race all update sources (mirror index x4 + GitHub API) instead of awaiting every one:
+     * once the first valid result lands, wait at most 3s more for a higher version, then
+     * cancel the rest and disconnect their sockets (cancellation alone cannot interrupt a
+     * blocking read). Overall cap 20s so a dead network cannot hang the check.
+     */
     private suspend fun fetchLatest(): ReleaseInfo? = coroutineScope {
         val t = System.currentTimeMillis()
-        val jobs = UPDATE_INDEX_URLS.map { u ->
-            async(Dispatchers.IO) { runCatching { parseUpdateIndex(fetchText(listOf("$u?t=$t"))) }.getOrNull() }
-        } + async(Dispatchers.IO) {
-            runCatching { parseRelease(fetchText(listOf(
-                "https://api.github.com/repos/15482105zl-wq/DustGo/releases/latest"))) }.getOrNull()
+        val conns = Collections.synchronizedList(mutableListOf<HttpURLConnection>())
+        val results = Channel<ReleaseInfo?>(Channel.UNLIMITED)
+        val urls = UPDATE_INDEX_URLS.map { "$it?t=$t" } +
+            "https://api.github.com/repos/15482105zl-wq/DustGo/releases/latest"
+        val jobs = urls.mapIndexed { i, u ->
+            async(Dispatchers.IO) {
+                val info = runCatching {
+                    val text = fetchTextTracked(u) { conns.add(it) }
+                    if (i < UPDATE_INDEX_URLS.size) parseUpdateIndex(text) else parseRelease(text)
+                }.getOrNull()
+                results.trySend(info)
+            }
         }
-        jobs.mapNotNull { it.await() }.maxWithOrNull { a, b ->
-            val c = compareVersion(a.version, b.version)
-            if (c != 0) c else a.apkUrls.size - b.apkUrls.size
+        val found = mutableListOf<ReleaseInfo>()
+        var remaining = jobs.size
+        try {
+            withTimeoutOrNull(20_000) {
+                while (remaining > 0) {
+                    val r = if (found.isEmpty()) results.receive()
+                            else withTimeoutOrNull(3_000) { results.receive() } ?: break
+                    remaining--
+                    if (r != null) found.add(r)
+                }
+            }
+        } finally {
+            jobs.forEach { it.cancel() }
+            synchronized(conns) { conns.forEach { runCatching { it.disconnect() } } }
         }
+        pickLatestRelease(found)
     }
 
     private fun applyLatest(info: ReleaseInfo, auto: Boolean) {

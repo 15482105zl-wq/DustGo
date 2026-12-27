@@ -22,31 +22,39 @@ jobs:
             --ks-key-alias "$KEY_ALIAS" --out DustGo-${GITHUB_REF_NAME}.apk \
             app/build/outputs/apk/release/app-release-unsigned.apk
           $BT/apksigner verify --print-certs DustGo-${GITHUB_REF_NAME}.apk
+          SIZE=$(stat -c%s DustGo-${GITHUB_REF_NAME}.apk)
+          echo "APK size: $SIZE bytes (jsDelivr single-file limit 20MB, gate 19000000)"
+          if [ "$SIZE" -gt 19000000 ]; then echo "::error::APK $SIZE exceeds 19000000 gate"; exit 1; fi
       - name: Sync update mirror branch (jsDelivr multi-host self-update)
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           APK="DustGo-${GITHUB_REF_NAME}.apk"
           VER="${GITHUB_REF_NAME#v}"
           rm -rf /tmp/mirror && mkdir -p /tmp/mirror
+          cp "$APK" "/tmp/mirror/dustgo-$VER.apk"
           cp "$APK" /tmp/mirror/dustgo.apk
           python3 - "$VER" "$APK" <<'PYEOF'
           import hashlib, json, os, sys
           ver, apk = sys.argv[1], sys.argv[2]
           data = open(apk, 'rb').read()
           json.dump({"version": ver, "size": len(data),
-                     "sha256": hashlib.sha256(data).hexdigest()},
+                     "sha256": hashlib.sha256(data).hexdigest(),
+                     "file": f"dustgo-{ver}.apk"},
                     open('/tmp/mirror/index.json', 'w'))
           PYEOF
           cd /tmp/mirror
           git init -q -b mirror
           git config user.name "dustgo-ci"; git config user.email "ci@dustgo.local"
-          git add dustgo.apk index.json
+          git add "dustgo-$VER.apk" dustgo.apk index.json
           git commit -qm "DustGo $VER update mirror"
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:mirror
           curl -s "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@mirror/index.json" || true
+          curl -s "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@mirror/dustgo-$VER.apk" || true
           curl -s "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@mirror/dustgo.apk" || true
       - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
         with:
           files: DustGo-*.apk
           body: |

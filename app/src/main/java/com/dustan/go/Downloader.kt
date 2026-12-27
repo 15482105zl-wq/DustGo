@@ -24,7 +24,7 @@ val CONFIG_URLS = expandJsDelivr(
     "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@main/config/packages.json") +
     "https://raw.githubusercontent.com/15482105zl-wq/DustGo/main/config/packages.json"
 
-/** Self-update index on the mirror branch (dustgo.apk + index.json, synced by release CI). */
+/** Self-update index on the mirror branch (dustgo-<version>.apk + legacy dustgo.apk + index.json). */
 val UPDATE_INDEX_URLS = expandJsDelivr(
     "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@mirror/index.json") +
     "https://raw.githubusercontent.com/15482105zl-wq/DustGo/mirror/index.json"
@@ -32,10 +32,11 @@ val UPDATE_INDEX_URLS = expandJsDelivr(
 /** Last host that actually served bytes; preferred for the next chunk/file. */
 object PreferredSource { @Volatile var host: String? = null }
 
-fun openConn(url: String, accept: String? = null): HttpURLConnection {
+fun openConn(url: String, accept: String? = null,
+             connectMs: Int = 15_000, readMs: Int = 30_000): HttpURLConnection {
     require(url.startsWith("https://")) { "non-https url rejected" }
     return (URL(url).openConnection() as HttpURLConnection).apply {
-        connectTimeout = 15_000; readTimeout = 30_000
+        connectTimeout = connectMs; readTimeout = readMs
         setRequestProperty("User-Agent", UA)
         if (accept != null) setRequestProperty("Accept", accept)
         instanceFollowRedirects = true
@@ -54,6 +55,20 @@ fun fetchText(urls: List<String>): String {
         } finally { c.disconnect() }
     } catch (e: Exception) { last = e }
     throw last ?: IOException("no url")
+}
+
+/**
+ * Single-address text fetch for update checks: tight timeouts, and the live connection is
+ * handed to [onConn] so the caller can disconnect() it — coroutine cancellation alone does
+ * not interrupt a blocking socket read.
+ */
+fun fetchTextTracked(url: String, onConn: (HttpURLConnection) -> Unit): String {
+    val c = openConn(url, connectMs = 8_000, readMs = 8_000)
+    onConn(c)
+    try {
+        if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
+        return c.inputStream.bufferedReader().use { it.readText() }
+    } finally { c.disconnect() }
 }
 
 /**

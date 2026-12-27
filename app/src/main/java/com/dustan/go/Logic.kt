@@ -289,19 +289,34 @@ fun parseRelease(json: String): ReleaseInfo? {
 }
 
 /**
- * Parse mirror-branch update index ({version,size,sha256}); APK urls span the three
- * jsDelivr hosts + GitHub raw + Release asset, same multi-host route DustSkip/DustOra use.
+ * Parse mirror-branch update index ({version,size,sha256,file?}); APK urls span the three
+ * jsDelivr hosts + GitHub raw + Release asset. The mirror APK name carries the version
+ * (dustgo-<version>.apk) so a stale CDN cache of the previous release can never be served
+ * under the new name; old clients ignore the extra index field and keep using dustgo.apk,
+ * which CI still updates alongside. Missing size/sha256 rejects the index outright:
+ * same-version mirror results outrank the GitHub API, and a hash-less index would
+ * silently skip download verification.
  */
 fun parseUpdateIndex(json: String): ReleaseInfo? {
     val o = JSONObject(json)
     val version = o.optString("version").removePrefix("v").trim()
-    if (version.isBlank()) return null
-    val urls = expandJsDelivr("https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@mirror/dustgo.apk") +
-        listOf("https://raw.githubusercontent.com/15482105zl-wq/DustGo/mirror/dustgo.apk",
+    val size = o.optLong("size"); val sha = o.optString("sha256").trim()
+    if (version.isBlank() || size <= 0 || sha.isBlank()) return null
+    val file = o.optString("file").trim()
+        .takeIf { it.matches(Regex("dustgo-[A-Za-z0-9.]+\\.apk")) } ?: "dustgo-$version.apk"
+    val urls = expandJsDelivr("https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@mirror/$file") +
+        listOf("https://raw.githubusercontent.com/15482105zl-wq/DustGo/mirror/$file",
                "https://github.com/15482105zl-wq/DustGo/releases/download/v$version/DustGo-v$version.apk")
     return ReleaseInfo(version, "https://github.com/15482105zl-wq/DustGo/releases/tag/v$version",
-        urls, o.optLong("size"), o.optString("sha256"))
+        urls, size, sha)
 }
+
+/** Highest version wins; ties go to the result with more download addresses. */
+fun pickLatestRelease(infos: List<ReleaseInfo>): ReleaseInfo? =
+    infos.maxWithOrNull { a, b ->
+        val c = compareVersion(a.version, b.version)
+        if (c != 0) c else a.apkUrls.size - b.apkUrls.size
+    }
 
 /** Connectivity failure wording by cause. */
 fun connectError(kind: String): String = when (kind) {

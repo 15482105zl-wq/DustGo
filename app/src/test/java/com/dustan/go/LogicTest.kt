@@ -268,6 +268,28 @@ class LogicTest {
         assertEquals("1.0.3", info.version); assertEquals(123L, info.apkSize); assertEquals("ab", info.apkSha256)
         assertEquals(5, info.apkUrls.size)
         assertTrue(JSDELIVR_HOSTS.all { h -> info.apkUrls.any { it.contains(h) } })
+        // versioned mirror name, no stale-cache dustgo.apk for new clients
+        assertTrue(info.apkUrls.take(4).all { it.endsWith("/dustgo-1.0.3.apk") })
         assertNull(parseUpdateIndex("""{"size":1}"""))
+        // missing/zero size or blank sha256: index rejected, never skips hash check
+        assertNull(parseUpdateIndex("""{"version":"1.0.4","sha256":"ab"}"""))
+        assertNull(parseUpdateIndex("""{"version":"1.0.4","size":0,"sha256":"ab"}"""))
+        assertNull(parseUpdateIndex("""{"version":"1.0.4","size":10}"""))
+        assertNull(parseUpdateIndex("""{"version":"1.0.4","size":10,"sha256":"  "}"""))
+        // explicit file field honoured, junk file field falls back to versioned name
+        val named = parseUpdateIndex(
+            """{"version":"1.0.4","size":10,"sha256":"ab","file":"dustgo-1.0.4.apk"}""")!!
+        assertTrue(named.apkUrls.take(4).all { it.endsWith("/dustgo-1.0.4.apk") })
+        val junk = parseUpdateIndex(
+            """{"version":"1.0.4","size":10,"sha256":"ab","file":"../evil.apk"}""")!!
+        assertTrue(junk.apkUrls.take(4).all { it.endsWith("/dustgo-1.0.4.apk") })
+    }
+    @Test fun pickLatestReleaseHighestVersionThenMostUrls() {
+        val a = ReleaseInfo("1.0.3", "", listOf("u1"), 1)
+        val b = ReleaseInfo("1.0.4", "", listOf("u1"), 1)
+        val c = ReleaseInfo("1.0.4", "", listOf("u1", "u2"), 1)
+        assertEquals(c, pickLatestRelease(listOf(a, b, c)))
+        assertEquals(a, pickLatestRelease(listOf(a)))
+        assertNull(pickLatestRelease(emptyList()))
     }
 }
