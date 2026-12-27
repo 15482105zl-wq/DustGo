@@ -1,0 +1,167 @@
+{
+ "packages": [
+  {
+   "id": "gsf",
+   "version": "12",
+   "size": 7099913,
+   "sha256": "ca528caf6a3aaceaf6677d1b4e9bf1202298bf30833341ef678e25989397ff8a",
+   "chunks": [
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gsf-12-a12/part000"
+   ],
+   "android": 12
+  },
+  {
+   "id": "gsf",
+   "version": "13",
+   "size": 6808447,
+   "sha256": "7bed0b01fc90a790804235bd79a9779ae33f1ea3ec77a0e1089ca5c0d256077a",
+   "chunks": [
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gsf-13-a13/part000"
+   ],
+   "android": 13
+  },
+  {
+   "id": "gsf",
+   "version": "14-13361510",
+   "size": 1901780,
+   "sha256": "b31167a43c1bb74579511a3e77c6d109b118d9d6874a3facaf8f68534103953b",
+   "chunks": [
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gsf-14-13361510-a14/part000"
+   ],
+   "android": 14
+  },
+  {
+   "id": "gsf",
+   "version": "15",
+   "size": 4165872,
+   "sha256": "39dde4e8cc8db8313486460f32e56ce5a4d47bb7a69ecea9d606e9f8c7b7e5f5",
+   "chunks": [
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gsf-15-a15/part000"
+   ],
+   "android": 15
+  },
+  {
+   "id": "gsf",
+   "version": "16-14848146",
+   "size": 4387851,
+   "sha256": "d8b508e7e989e041d4302075b457481ccc2e8c15f7b023e902f48f159e4e8e70",
+   "chunks": [
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gsf-16-14848146-a16/part000"
+   ],
+   "android": 16
+  },
+  {
+   "id": "gsf",
+   "version": "17",
+   "size": 1128581,
+   "sha256": "bb234beaba20d3c974b7e8d378d34d32931735ce084c146bd02ff018648e39bf",
+   "chunks": [
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gsf-17-a17/part000"
+   ],
+   "android": 17
+  },
+  {
+   "id": "gms",
+   "version": "26.44.32",
+   "size": 325295058,
+   "sha256": "0de01c0dd64de08d26936edff43188025fc095a7a03f1e090d6eba010bcf5883",
+   "chunks": [
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part000",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part001",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part002",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part003",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part004",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part005",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part006",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part007",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part008",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part009",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part010",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part011",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part012",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part013",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part014",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part015",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part016",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part017",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part018",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part019",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part020",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part021",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part022",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part023",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part024",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part025",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part026",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part027",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part028",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part029",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part030",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part031",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part032",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part033",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part034",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part035",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part036",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part037",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms-26.44.32/part038"
+   ]
+  },
+  {
+   "id": "vending",
+   "version": "54.1.11",
+   "size": 111602328,
+   "sha256": "e6916bd4c56e8bf5cbb22e2e3382c372bce34cfcb3929acc10907b813f68b75e",
+   "chunks": [
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/vending-54.1.11/part000",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/vending-54.1.11/part001",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/vending-54.1.11/part002",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/vending-54.1.11/part003",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/vending-54.1.11/part004",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/vending-54.1.11/part005",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/vending-54.1.11/part006",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/vending-54.1.11/part007",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/vending-54.1.11/part008",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/vending-54.1.11/part009",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/vending-54.1.11/part010",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/vending-54.1.11/part011",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/vending-54.1.11/part012",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/vending-54.1.11/part013"
+   ]
+  },
+  {
+   "id": "gbox",
+   "version": "1.8.4.02",
+   "size": 124361684,
+   "sha256": "e19f71b249ae190067c52de84c586696315b8e305192c56710961fa72334f5ad",
+   "chunks": [
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part000",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part001",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part002",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part003",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part004",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part005",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part006",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part007",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part008",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part009",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part010",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part011",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part012",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part013",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part014"
+   ]
+  },
+  {
+   "id": "gspace",
+   "version": "2.3.3",
+   "size": 15415036,
+   "sha256": "ed258c857d968d4677052ed21dfe419f9349ec8b317449e032725eb7b2aa4755",
+   "chunks": [
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gspace-2.3.3/part000",
+    "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gspace-2.3.3/part001"
+   ]
+  }
+ ],
+ "note": "gsf 按安卓版本分包(android 12-17，minSdk 与版本严格对应)；gms 26.44.32 通用单包(minSdk31，arm64-v8a/armeabi-v7a)；vending 54.1.11 单包(minSdk31)；gbox 1.8.4.02 华为用；gspace 2.3.3 为华为辅助备选(应用默认走 gbox)。8MB 分块放 packages 分支，jsDelivr 直链，换包只改本清单与分块。"
+}
