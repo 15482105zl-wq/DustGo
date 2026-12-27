@@ -303,8 +303,14 @@ fun testGoogle(): String {
     val ctx = LocalContext.current
     var msg by remember { mutableStateOf("") }
     Title("我的", "我的", "不登录也能用全部功能。")
-    Card(onClick = { if (!vm.updateBusy) vm.checkUpdate() }) {
-        Text("检查更新", fontWeight = FontWeight.Bold, color = Ink)
+    Card(onClick = { if (!vm.updateBusy) {
+        if (vm.updateInfo != null && vm.updateInfo!!.apkUrls.isNotEmpty()) vm.startSelfUpdate()
+        else vm.checkUpdate() } }) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("检查更新", fontWeight = FontWeight.Bold, color = Ink)
+            vm.updateInfo?.let {
+                Text("● 有新版本 ${it.version}", color = Red, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
+        }
         Text("当前版本 ${BuildConfig.VERSION_NAME}", fontSize = 12.sp, color = Sub)
         if (vm.updateMsg.isNotEmpty()) Text(vm.updateMsg, fontSize = 13.sp, color = Sub)
         if (vm.updateBusy && vm.updateFraction > 0f) {

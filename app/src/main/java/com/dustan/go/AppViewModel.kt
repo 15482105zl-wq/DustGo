@@ -47,7 +47,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var updateJob: Job? = null
     private var autoCheckedThisLaunch = false
 
-    init { loadConfig(); autoCheckUpdate() }
+    init {
+        // Show last known newer version on the Mine row immediately, before today's check runs.
+        prefs.getString("known_latest", "")?.takeIf { it.isNotBlank() }?.let { v ->
+            if (compareVersion(v, BuildConfig.VERSION_NAME) > 0)
+                updateInfo = ReleaseInfo(v, "", emptyList(), 0)
+        }
+        loadConfig(); autoCheckUpdate()
+    }
 
     fun loadConfig() {
         if (configState == ConfigState.LOADING && entries.isNotEmpty()) return
@@ -122,10 +129,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             prefs.edit().putLong("last_update_check", System.currentTimeMillis()).apply()
             if (compareVersion(info.version, BuildConfig.VERSION_NAME) > 0) {
                 updateInfo = info
+                prefs.edit().putString("known_latest", info.version).apply()
                 val dismissed = prefs.getString("dismissed_update", "") == info.version
                 if (!auto) updateMsg = "有新版本 ${info.version}（当前 ${BuildConfig.VERSION_NAME}），点「立即更新」在应用内下载安装。"
                 if (!auto || !dismissed) showUpdateDialog = true
-            } else if (!auto) updateMsg = "已是最新版本 ${BuildConfig.VERSION_NAME}。"
+            } else {
+                updateInfo = null
+                prefs.edit().remove("known_latest").apply()
+                if (!auto) updateMsg = "已是最新版本 ${BuildConfig.VERSION_NAME}。"
+            }
         }
     }
 
