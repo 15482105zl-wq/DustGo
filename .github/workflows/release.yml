@@ -67,8 +67,7 @@ jobs:
           body: |
             DustGo ${{ github.ref_name }}：谷歌框架助手，最低安卓 12。
 
-            - 关于页新增「开源项目」卡：源代码公开在 GitHub，可查看、学习和改进；仓库新增 Apache License 2.0 许可证
-            - 安装提示改「装完回来自动检测」；下载重定向只跟随 301/302/303/307/308，其他状态不再误判
+            - 检查更新更稳：连接在读取前就登记，超时或取消时全部断开，不再有连接漏网拖住检查；断开动作移到后台线程，不卡界面
       - name: Remove temporary keystore
         if: always()
         run: rm -f /tmp/dustgo.jks
