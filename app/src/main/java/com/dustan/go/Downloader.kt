@@ -35,12 +35,24 @@ object PreferredSource { @Volatile var host: String? = null }
 fun openConn(url: String, accept: String? = null,
              connectMs: Int = 15_000, readMs: Int = 30_000): HttpURLConnection {
     require(url.startsWith("https://")) { "non-https url rejected" }
-    return (URL(url).openConnection() as HttpURLConnection).apply {
-        connectTimeout = connectMs; readTimeout = readMs
-        setRequestProperty("User-Agent", UA)
-        if (accept != null) setRequestProperty("Accept", accept)
-        instanceFollowRedirects = true
+    // Follow redirects manually (max 5) so a redirect can never downgrade to http:
+    // every hop's Location must resolve to an https target or the request is refused.
+    var current = url
+    repeat(6) {
+        val c = (URL(current).openConnection() as HttpURLConnection).apply {
+            connectTimeout = connectMs; readTimeout = readMs
+            setRequestProperty("User-Agent", UA)
+            if (accept != null) setRequestProperty("Accept", accept)
+            instanceFollowRedirects = false
+        }
+        val code = c.responseCode
+        if (code !in 300..399) return c
+        val next = redirectTarget(current, c.getHeaderField("Location"))
+        c.disconnect()
+        if (next == null) throw IOException("redirect to non-https refused")
+        current = next
     }
+    throw IOException("too many redirects")
 }
 
 fun fetchText(urls: List<String>): String {

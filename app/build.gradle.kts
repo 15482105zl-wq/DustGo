@@ -2,8 +2,19 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id(
 android {
     namespace = "com.dustan.go"
     compileSdk = 34
-    defaultConfig { applicationId = "com.dustan.go"; minSdk = 31; targetSdk = 34; versionCode = 10005; versionName = "1.0.5" }
-    buildTypes { release { isMinifyEnabled = false } }
+    defaultConfig {
+        applicationId = "com.dustan.go"; minSdk = 31; targetSdk = 34
+        versionCode = 10006; versionName = "1.0.6"
+        // Phones only: drop x86/x86_64 emulator ABIs (v1.0.6 size plan).
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }

@@ -61,29 +61,6 @@ fun compareVersion(a: String, b: String): Int {
     return 0
 }
 
-/**
- * Summary wording: only genuinely missing/outdated/mismatched count as 缺项.
- * UNVERIFIED/UNKNOWN (config not loaded / version unreadable) and DISABLED are
- * explained separately and never counted as missing.
- */
-fun summary(statuses: List<Status>, huaweiLike: Boolean = false): String {
-    val bad = statuses.count { it == Status.MISSING || it == Status.OUTDATED || it == Status.MISMATCH }
-    val unverified = statuses.count { it == Status.UNVERIFIED || it == Status.UNKNOWN }
-    val disabled = statuses.count { it == Status.DISABLED }
-    if (huaweiLike) return when {
-        bad == 0 && disabled == 0 && unverified == 0 -> "Gbox 已装好。可以点连通测试确认能不能打开谷歌。"
-        disabled > 0 -> "Gbox 已停用，请到手机「设置 → 应用」里找到它并开启，开启后回来复检。"
-        bad > 0 -> "华为 / 荣耀手机走 Gbox，点下面一步步装，装完回来自动复检打勾。"
-        else -> "Gbox 已装，暂时无法比对版本（安装包清单还没读到），清单读到后会自动复检。"
-    }
-    val parts = mutableListOf<String>()
-    if (bad > 0) parts += "还差 $bad 项，点下面一步步补齐，装完回来自动复检打勾"
-    if (disabled > 0) parts += "有 $disabled 项已停用，请到手机「设置 → 应用」里开启，不用重新下载"
-    if (unverified > 0) parts += "有 $unverified 项暂时无法比对版本（安装包清单还没读到或版本读不出），不算缺失，清单读到后会自动复检"
-    if (parts.isEmpty()) return "三件套齐全，版本匹配。可以点连通测试确认能不能打开谷歌。"
-    return parts.joinToString("；") + "。"
-}
-
 /** Download button only for genuinely missing/outdated/mismatched (or unreadable version). */
 fun shouldShowDownload(status: Status): Boolean = when (status) {
     Status.MISSING, Status.OUTDATED, Status.MISMATCH, Status.UNKNOWN -> true
@@ -131,6 +108,14 @@ class GenerationGuard {
 /** Only https download urls are ever used. */
 fun httpsOnly(urls: List<String>): List<String> = urls.filter { it.startsWith("https://") }
 
+/** Resolve a redirect Location against the current url; null unless the target stays https. */
+fun redirectTarget(current: String, location: String?): String? {
+    if (location.isNullOrBlank()) return null
+    val target = try { java.net.URL(java.net.URL(current), location.trim()).toString() }
+                 catch (e: Exception) { return null }
+    return target.takeIf { it.startsWith("https://") }
+}
+
 fun hostOf(url: String): String = url.removePrefix("https://").removePrefix("http://")
     .substringBefore('/').substringBefore(':')
 
@@ -163,23 +148,6 @@ fun expandJsDelivr(url: String): List<String> =
 
 /** play.googleapis.com/generate_204 measured 204 on a working Google network (2026-12-28, curl). */
 fun playProbeOk(code: Int): Boolean = code == 204
-
-enum class Brand { VIVO, HUAWEI, OTHER }
-fun brandOf(manufacturer: String, brand: String): Brand {
-    val s = (manufacturer + " " + brand).lowercase()
-    return when {
-        "vivo" in s || "iqoo" in s -> Brand.VIVO
-        "huawei" in s || "honor" in s -> Brand.HUAWEI
-        else -> Brand.OTHER
-    }
-}
-
-/** Free subscription expires on the 1st: remind on the 1st and in the last 3 days of a month. Wording stays neutral. */
-fun expiryReminder(dayOfMonth: Int, daysInMonth: Int): String? = when {
-    dayOfMonth == 1 -> "今天是 1 号，本月免费订阅需要重新领取，请回站内领取当月链接。"
-    dayOfMonth > daysInMonth - 3 -> "免费订阅每月 1 号到期，到期后请回站内重新领取当月链接。"
-    else -> null
-}
 
 data class ChunkMeta(val size: Long, val sha256: String, val urls: List<String>)
 data class PkgEntry(val id: String, val version: String, val size: Long, val sha256: String,
@@ -307,7 +275,7 @@ fun parseUpdateIndex(json: String): ReleaseInfo? {
     val size = o.optLong("size"); val sha = o.optString("sha256").trim()
     if (version.isBlank() || size <= 0 || sha.isBlank()) return null
     val file = o.optString("file").trim()
-        .takeIf { it.matches(Regex("dustgo-[A-Za-z0-9.]+\\.apk")) } ?: "dustgo-$version.apk"
+        .takeIf { it.matches(Regex("dustgo-[A-Za-z0-9.-]+\\.apk")) } ?: "dustgo-$version.apk"
     val urls = expandJsDelivr("https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@mirror/$file") +
         listOf("https://raw.githubusercontent.com/15482105zl-wq/DustGo/mirror/$file",
                "https://github.com/15482105zl-wq/DustGo/releases/download/v$version/DustGo-v$version.apk")

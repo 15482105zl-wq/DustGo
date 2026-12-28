@@ -138,6 +138,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun cancelDownload(id: String) {
+        dlGuards[id]?.next() // invalidate the running task so late writes cannot revive state
         jobs[id]?.cancel()
         // Reflect cancellation immediately so the user can restart at once; the new
         // task cancelAndJoins this one and the guard stops late state writes.
@@ -310,6 +311,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun cancelSelfUpdate() {
+        updateGuard.next() // invalidate the running task so late writes cannot revive state
         updateJob?.cancel()
         updateDownloading = false; updateMsg = "已取消下载新版。"
     }

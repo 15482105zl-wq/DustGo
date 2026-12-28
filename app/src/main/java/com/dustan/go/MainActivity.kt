@@ -148,10 +148,12 @@ fun installedInfo(ctx: Context, pkg: String): InstalledInfo? = try {
         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF4F8FC), contentColor = Ink)) {
         Text(text, fontWeight = FontWeight.Bold) }
 }
-@Composable fun PillBtn(text: String, onClick: () -> Unit) {
-    Text(text, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Ink,
-        modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(Color(0xFFF4F8FC))
-            .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp, vertical = 6.dp))
+@Composable fun PillBtn(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    Text(text, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = if (enabled) Ink else Sub,
+        modifier = Modifier.clip(RoundedCornerShape(999.dp))
+            .background(if (enabled) Color(0xFFF4F8FC) else Color(0x66F4F8FC))
+            .then(if (enabled) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .padding(horizontal = 16.dp, vertical = 6.dp))
 }
 @Composable fun LinkText(text: String, onClick: () -> Unit) {
     Text(text, fontSize = 13.sp, color = Blue, textDecoration = TextDecoration.Underline,
@@ -182,7 +184,8 @@ fun sizeText(bytes: Long): String =
                     dl.busy -> PillBtn("取消下载") { vm.cancelDownload(c.id) }
                     dl.readyApk != null -> PillBtn("继续安装") { vm.installReady(c.id) }
                     shouldShowDownload(st.first) -> PillBtn(
-                        if (st.first == Status.MISSING) "下载" else "更新") {
+                        if (st.first == Status.MISSING) "下载" else "更新",
+                        enabled = vm.configState != ConfigState.LOADING) {
                         when (vm.configState) {
                             ConfigState.FAILED -> vm.loadConfig()
                             ConfigState.LOADING -> {}
@@ -211,9 +214,13 @@ fun sizeText(bytes: Long): String =
                 Spacer(Modifier.height(8.dp))
                 LinearProgressIndicator(progress = { dl.fraction }, modifier = Modifier.fillMaxWidth())
             }
-            if (shouldShowDownload(st.first) && vm.configState == ConfigState.FAILED)
-                Text("清单读取失败，请点重试", fontSize = 13.sp, color = Red)
-            if (shouldShowDownload(st.first) && vm.configState == ConfigState.LOADING)
+            if (vm.configState == ConfigState.FAILED)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("清单读取失败", fontSize = 13.sp, color = Red)
+                    Spacer(Modifier.width(10.dp))
+                    PillBtn("重试") { vm.loadConfig() }
+                }
+            if (vm.configState == ConfigState.LOADING)
                 Text("清单正在读取", fontSize = 13.sp, color = Sub)
         }
     }
@@ -269,7 +276,8 @@ fun sizeText(bytes: Long): String =
                 dl.busy -> PillBtn("取消下载") { vm.cancelDownload(c.id) }
                 dl.readyApk != null -> PillBtn("继续安装") { vm.installReady(c.id) }
                 shouldShowDownload(st.first) -> PillBtn(
-                    if (st.first == Status.MISSING) "下载 $label" else "更新 $label") {
+                    if (st.first == Status.MISSING) "下载 $label" else "更新 $label",
+                    enabled = vm.configState != ConfigState.LOADING) {
                     when (vm.configState) {
                         ConfigState.FAILED -> vm.loadConfig()
                         ConfigState.LOADING -> {}
@@ -283,7 +291,7 @@ fun sizeText(bytes: Long): String =
                     color = statusColor(st.first), fontWeight = FontWeight.Bold, fontSize = 13.sp)
             }
         }
-        if (st.first != Status.OK)
+        if (shouldShowDownload(st.first))
             Text(st.second, fontSize = 12.sp, color = statusColor(st.first))
         if (st.first == Status.DISABLED)
             Text("已停用不用重新下载，请到手机「设置 → 应用」里找到它并开启。",
@@ -296,9 +304,13 @@ fun sizeText(bytes: Long): String =
             Spacer(Modifier.height(6.dp))
             LinearProgressIndicator(progress = { dl.fraction }, modifier = Modifier.fillMaxWidth())
         }
-        if (shouldShowDownload(st.first) && vm.configState == ConfigState.FAILED)
-            Text("清单读取失败，请点重试", fontSize = 13.sp, color = Red)
-        if (shouldShowDownload(st.first) && vm.configState == ConfigState.LOADING)
+        if (vm.configState == ConfigState.FAILED)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("清单读取失败", fontSize = 13.sp, color = Red)
+                Spacer(Modifier.width(10.dp))
+                PillBtn("重试") { vm.loadConfig() }
+            }
+        if (vm.configState == ConfigState.LOADING)
             Text("清单正在读取", fontSize = 13.sp, color = Sub)
     }
 }
@@ -310,9 +322,11 @@ fun sizeText(bytes: Long): String =
     val scope = rememberCoroutineScope()
     DisposableEffect(Unit) { // network change clears stale result
         val cm = ctx.getSystemService(ConnectivityManager::class.java)
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
         val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) { msg = "" }
-            override fun onLost(network: Network) { msg = "" }
+            // Callbacks arrive on ConnectivityThread; Compose state writes go to main.
+            override fun onAvailable(network: Network) { mainHandler.post { msg = "" } }
+            override fun onLost(network: Network) { mainHandler.post { msg = "" } }
         }
         runCatching { cm?.registerDefaultNetworkCallback(cb) }
         onDispose { runCatching { cm?.unregisterNetworkCallback(cb) } }

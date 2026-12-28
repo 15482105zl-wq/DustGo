@@ -857,5 +857,5 @@
    ]
   }
  ],
- "note": "gsf 按安卓版本分包(android 12-17，minSdk 与版本严格对应)；gms 26.44.32 通用单包(minSdk31，arm64-v8a/armeabi-v7a)；vending 54.1.11 单包(minSdk31)；gbox 1.8.4.02 华为用；gspace 2.3.3 为华为辅助备选(应用默认走 gbox)。8MB 分块放 packages 分支，jsDelivr 三域名(cdn/fastly/gcore)直链+GitHub raw 兜底，换包只改本清单与分块。"
+ "note": "gsf 按安卓版本分包(android 12-17，minSdk 与版本严格对应)；gms 26.44.32 通用单包(minSdk31，arm64-v8a/armeabi-v7a)；vending 54.1.11 单包(minSdk31)；gbox 1.8.5.04 华为用；gspace 2.3.3 为华为辅助备选(应用默认走 gbox)。8MB 分块放 packages 分支，jsDelivr 三域名(cdn/fastly/gcore)直链+GitHub raw 兜底，换包只改本清单与分块。"
 }

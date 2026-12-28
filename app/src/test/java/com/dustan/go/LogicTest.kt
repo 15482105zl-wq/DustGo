@@ -46,23 +46,6 @@ class LogicTest {
         val e = listOf(PkgEntry("gsf", "14", 1, "ab", listOf(ChunkMeta(1, "", listOf("https://a/1"))), null))
         assertNull(pickEntry(e, "gsf", 34))
     }
-    @Test fun brand() {
-        assertEquals(Brand.VIVO, brandOf("vivo", "iQOO"))
-        assertEquals(Brand.HUAWEI, brandOf("HUAWEI", "HUAWEI"))
-        assertEquals(Brand.HUAWEI, brandOf("HONOR", "HONOR"))
-        assertEquals(Brand.OTHER, brandOf("Xiaomi", "Redmi"))
-    }
-    @Test fun huaweiSummary() {
-        assertTrue(summary(listOf(Status.MISSING), true).contains("Gbox"))
-        assertTrue(summary(listOf(Status.OK), true).contains("Gbox 已装好"))
-    }
-    @Test fun expiry() {
-        assertNotNull(expiryReminder(1, 31)); assertNotNull(expiryReminder(30, 31))
-        assertNull(expiryReminder(15, 31))
-        assertNotNull(expiryReminder(29, 29))
-        assertNull(expiryReminder(25, 29))
-        assertFalse(expiryReminder(1, 31)!!.contains("已到期"))
-    }
     @Test fun configV2() {
         val j = """{"packages":[{"id":"gsf","android":14,"version":"14","size":123,"sha256":"ab",
             "chunks":[{"size":100,"sha256":"aa","urls":["https://a/1","https://b/1"]},
@@ -96,7 +79,6 @@ class LogicTest {
         assertTrue(entries.all { e -> e.chunks.all { c ->
             JSDELIVR_HOSTS.all { h -> c.urls.any { it.contains(h) } } } })
     }
-    @Test fun summaryOk() = assertTrue(summary(listOf(Status.OK, Status.OK, Status.OK)).contains("齐全"))
     @Test fun chunkValidationBadAndTruncated() {
         val dir = Files.createTempDirectory("dustgo-test").toFile()
         val f = File(dir, "part0"); f.writeBytes(byteArrayOf(1, 2, 3, 4))
@@ -177,20 +159,6 @@ class LogicTest {
         val first = g.next(); assertTrue(g.isCurrent(first))
         val second = g.next()
         assertFalse(g.isCurrent(first)); assertTrue(g.isCurrent(second))
-    }
-    @Test fun summaryUnverifiedNotMissing() {
-        val s = summary(listOf(Status.UNVERIFIED, Status.UNVERIFIED, Status.OK))
-        assertFalse(s.contains("还差")); assertTrue(s.contains("暂时无法比对"))
-        val mixed = summary(listOf(Status.MISSING, Status.UNVERIFIED, Status.OK))
-        assertTrue(mixed.contains("还差 1 项")); assertTrue(mixed.contains("暂时无法比对"))
-        val unknown = summary(listOf(Status.UNKNOWN, Status.OK, Status.OK))
-        assertFalse(unknown.contains("还差"))
-    }
-    @Test fun summaryDisabledNotMissing() {
-        val s = summary(listOf(Status.DISABLED, Status.OK, Status.OK))
-        assertFalse(s.contains("还差")); assertTrue(s.contains("已停用"))
-        assertTrue(summary(listOf(Status.DISABLED), true).contains("已停用"))
-        assertFalse(summary(listOf(Status.UNVERIFIED), true).contains("还差"))
     }
     @Test fun downloadButtonVisibility() {
         assertTrue(shouldShowDownload(Status.MISSING))
@@ -311,5 +279,17 @@ class LogicTest {
         assertEquals(Status.OK, evaluate("gspace", info("2.3.3"), 34, "2.3.3").first)
         assertTrue(shouldShowDownload(Status.MISSING)); assertTrue(shouldShowDownload(Status.OUTDATED))
         assertFalse(shouldShowDownload(Status.OK))
+    }
+    @Test fun updateIndexHyphenPrereleaseFile() {
+        val info = parseUpdateIndex(
+            """{"version":"1.0.6-beta.1","size":10,"sha256":"ab","file":"dustgo-1.0.6-beta.1.apk"}""")!!
+        assertTrue(info.apkUrls.take(4).all { it.endsWith("/dustgo-1.0.6-beta.1.apk") })
+    }
+    @Test fun redirectStaysHttps() {
+        assertEquals("https://b.example/x", redirectTarget("https://a.example/y", "https://b.example/x"))
+        assertEquals("https://a.example/z", redirectTarget("https://a.example/y", "/z"))
+        assertNull(redirectTarget("https://a.example/y", "http://b.example/x"))
+        assertNull(redirectTarget("https://a.example/y", null))
+        assertNull(redirectTarget("https://a.example/y", "  "))
     }
 }
