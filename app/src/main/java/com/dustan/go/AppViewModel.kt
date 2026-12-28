@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
@@ -20,7 +21,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.net.HttpURLConnection
-import java.util.Collections
 
 /** True while the activity is in foreground; set from MainActivity onResume/onPause. */
 object Foreground { @Volatile var isForeground = false }
@@ -163,26 +163,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Fetch latest release info from all routes in parallel: mirror index on the three
-     * jsDelivr hosts + raw, plus GitHub API. Highest version wins (stale edge cache on
-     * one host cannot hide a newer release); ties prefer more download urls.
-     */
-    /**
-     * Race all update sources (mirror index x4 + GitHub API) instead of awaiting every one:
-     * once the first valid result lands, wait at most 3s more for a higher version, then
-     * cancel the rest and disconnect their sockets (cancellation alone cannot interrupt a
-     * blocking read). Overall cap 20s so a dead network cannot hang the check.
+     * Race all update sources (mirror index on the three jsDelivr hosts + raw, plus
+     * GitHub API) instead of awaiting every one: once the first valid result lands, wait
+     * at most 3s more for a higher version, then cancel the rest and disconnect their
+     * sockets (cancellation alone cannot interrupt a blocking read). Highest version
+     * wins, so a stale edge cache on one host cannot hide a newer release; ties prefer
+     * more download urls. Overall cap 20s so a dead network cannot hang the check.
+     * Connections register with the tracker before their blocking read, so none can
+     * slip past the disconnect sweep; the sweep itself runs on IO, never the main thread.
      */
     private suspend fun fetchLatest(): ReleaseInfo? = coroutineScope {
         val t = System.currentTimeMillis()
-        val conns = Collections.synchronizedList(mutableListOf<HttpURLConnection>())
+        val tracker = ConnTracker<HttpURLConnection> { it.disconnect() }
         val results = Channel<ReleaseInfo?>(Channel.UNLIMITED)
         val urls = UPDATE_INDEX_URLS.map { "$it?t=$t" } +
             "https://api.github.com/repos/15482105zl-wq/DustGo/releases/latest"
         val jobs = urls.mapIndexed { i, u ->
             async(Dispatchers.IO) {
                 val info = runCatching {
-                    val text = fetchTextTracked(u) { conns.add(it) }
+                    val text = fetchTextTracked(u, tracker)
                     if (i < UPDATE_INDEX_URLS.size) parseUpdateIndex(text) else parseRelease(text)
                 }.getOrNull()
                 results.trySend(info)
@@ -201,7 +200,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         } finally {
             jobs.forEach { it.cancel() }
-            synchronized(conns) { conns.forEach { runCatching { it.disconnect() } } }
+            results.close()
+            withContext(NonCancellable + Dispatchers.IO) { tracker.closeAndDisconnectAll() }
         }
         pickLatestRelease(found)
     }

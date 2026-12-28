@@ -98,6 +98,37 @@ class SerialGate {
 fun shouldShowUpdateDialog(auto: Boolean, dismissedThisVersion: Boolean, snoozedThisLaunch: Boolean): Boolean =
     !auto || (!dismissedThisVersion && !snoozedThisLaunch)
 
+/**
+ * Tracks live connections so a caller can disconnect them all at once (coroutine
+ * cancellation alone cannot interrupt a blocking socket read). Registration is
+ * race-free against [closeAndDisconnectAll]: a connection registered after close
+ * is disconnected immediately instead of slipping past the sweep, and [register]
+ * returns false so the caller abandons it. Disconnects run on the caller's thread;
+ * callers on the main thread must hop to IO first.
+ */
+class ConnTracker<T>(private val disconnect: (T) -> Unit) {
+    private val conns = mutableSetOf<T>()
+    private var closed = false
+
+    fun register(conn: T): Boolean {
+        synchronized(this) {
+            if (!closed) { conns.add(conn); return true }
+        }
+        runCatching { disconnect(conn) }
+        return false
+    }
+
+    fun closeAndDisconnectAll() {
+        val snapshot: List<T>
+        synchronized(this) {
+            if (closed) return
+            closed = true
+            snapshot = conns.toList(); conns.clear()
+        }
+        snapshot.forEach { runCatching { disconnect(it) } }
+    }
+}
+
 /** Generation guard: a restarted task invalidates the previous one's state writes. */
 class GenerationGuard {
     @Volatile private var gen = 0

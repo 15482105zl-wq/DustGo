@@ -33,7 +33,8 @@ val UPDATE_INDEX_URLS = expandJsDelivr(
 object PreferredSource { @Volatile var host: String? = null }
 
 fun openConn(url: String, accept: String? = null,
-             connectMs: Int = 15_000, readMs: Int = 30_000): HttpURLConnection {
+             connectMs: Int = 15_000, readMs: Int = 30_000,
+             onConn: ((HttpURLConnection) -> Boolean)? = null): HttpURLConnection {
     require(url.startsWith("https://")) { "non-https url rejected" }
     // Follow redirects manually (max 5) so a redirect can never downgrade to http:
     // every hop's Location must resolve to an https target or the request is refused.
@@ -45,6 +46,9 @@ fun openConn(url: String, accept: String? = null,
             if (accept != null) setRequestProperty("Accept", accept)
             instanceFollowRedirects = false
         }
+        // Register before the blocking responseCode read, so a caller sweeping
+        // disconnects can always reach this connection (no registration race).
+        if (onConn != null && !onConn(c)) throw IOException("connection abandoned")
         val code = c.responseCode
         if (!isRedirectCode(code)) return c
         val next = redirectTarget(current, c.getHeaderField("Location"))
@@ -70,13 +74,14 @@ fun fetchText(urls: List<String>): String {
 }
 
 /**
- * Single-address text fetch for update checks: tight timeouts, and the live connection is
- * handed to [onConn] so the caller can disconnect() it — coroutine cancellation alone does
- * not interrupt a blocking socket read.
+ * Single-address text fetch for update checks: tight timeouts, and every live connection
+ * (including redirect hops) is registered with [tracker] before its blocking read, so the
+ * caller can disconnect() them all — coroutine cancellation alone does not interrupt a
+ * blocking socket read. A connection registered after the tracker closed is disconnected
+ * on the spot and this fetch fails fast.
  */
-fun fetchTextTracked(url: String, onConn: (HttpURLConnection) -> Unit): String {
-    val c = openConn(url, connectMs = 8_000, readMs = 8_000)
-    onConn(c)
+fun fetchTextTracked(url: String, tracker: ConnTracker<HttpURLConnection>): String {
+    val c = openConn(url, connectMs = 8_000, readMs = 8_000, onConn = tracker::register)
     try {
         if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
         return c.inputStream.bufferedReader().use { it.readText() }
