@@ -293,6 +293,25 @@ class LogicTest {
         assertNull(redirectTarget("https://a.example/y", "  "))
     }
 
+    @Test fun connTrackerCloseDisconnectsAllOnce() {
+        val gone = mutableListOf<String>()
+        val tracker = ConnTracker<String> { gone.add(it) }
+        assertTrue(tracker.register("a")); assertTrue(tracker.register("b"))
+        tracker.closeAndDisconnectAll()
+        assertEquals(listOf("a", "b"), gone.sorted())
+        tracker.closeAndDisconnectAll() // idempotent, no double disconnect
+        assertEquals(2, gone.size)
+    }
+
+    @Test fun connTrackerRegisterAfterCloseDisconnectsImmediately() {
+        val gone = mutableListOf<String>()
+        val tracker = ConnTracker<String> { gone.add(it) }
+        tracker.closeAndDisconnectAll()
+        // Late registration (the old onConn race) must not slip past the sweep.
+        assertFalse(tracker.register("late"))
+        assertEquals(listOf("late"), gone)
+    }
+
     @Test fun redirectCodesNarrowed() {
         listOf(301, 302, 303, 307, 308).forEach { assertTrue(isRedirectCode(it)) }
         listOf(200, 300, 304, 305, 306, 400).forEach { assertFalse(isRedirectCode(it)) }
