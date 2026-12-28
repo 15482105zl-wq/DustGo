@@ -344,7 +344,7 @@ fun sizeText(bytes: Long): String =
         Text(CONNECT_TEXT, fontSize = 12.sp, color = Sub)
         if (msg.isNotEmpty()) Text(msg, fontSize = 13.sp, fontWeight = FontWeight.Bold,
             color = if (msg.startsWith("测速通过")) Green else Red)
-        LinkText("领取免费订阅") { linkMsg = openUrl(ctx, "$SITE/vip") ?: "" }
+        LinkText("领取免费订阅") { linkMsg = openUrl(ctx, "$SITE/accelerate") ?: "" }
         if (linkMsg.isNotEmpty()) Text(linkMsg, fontSize = 12.sp, color = Red)
     }
 }
