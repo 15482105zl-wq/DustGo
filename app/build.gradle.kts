@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id(
 android {
     namespace = "com.dustan.go"
     compileSdk = 34
-    defaultConfig { applicationId = "com.dustan.go"; minSdk = 31; targetSdk = 34; versionCode = 10003; versionName = "1.0.3" }
+    defaultConfig { applicationId = "com.dustan.go"; minSdk = 31; targetSdk = 34; versionCode = 10004; versionName = "1.0.4" }
     buildTypes { release { isMinifyEnabled = false } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }

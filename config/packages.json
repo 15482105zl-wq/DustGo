@@ -662,158 +662,168 @@
   },
   {
    "id": "gbox",
-   "version": "1.8.4.02",
-   "size": 124361684,
-   "sha256": "e19f71b249ae190067c52de84c586696315b8e305192c56710961fa72334f5ad",
+   "version": "1.8.5.04",
+   "size": 128019139,
+   "sha256": "aa1644a82cfcc1925c6b19c5aa1f41c23630e510acad42fb2d704dc2f1c9848b",
    "chunks": [
     {
      "size": 8388608,
-     "sha256": "d4b7690bbcb0d94fe0b0af1eb97d96550544cec4aeef3eff3f4d4315171e6b56",
+     "sha256": "8dc19a723a9366ecc0c080b8184fa9b218429941647f63d235648782d0148a8e",
      "urls": [
-      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part000",
-      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part000",
-      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part000",
-      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.4.02/part000"
+      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part000",
+      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part000",
+      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part000",
+      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.5.04/part000"
      ]
     },
     {
      "size": 8388608,
-     "sha256": "bc1d885ac043015f40e1dbeba91f89dceaa45336598e7c12cd30ca9d6309a241",
+     "sha256": "57b59d265cc85a3152f30364810d95d79e1e78d35eaf1c13e035ac344622ffa8",
      "urls": [
-      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part001",
-      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part001",
-      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part001",
-      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.4.02/part001"
+      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part001",
+      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part001",
+      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part001",
+      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.5.04/part001"
      ]
     },
     {
      "size": 8388608,
-     "sha256": "fe2b142ec5b86277ea9151d1ca4367074ec98e3a0b772f003c6868abd61ba6c8",
+     "sha256": "0e7308dd6aceaa7294ff815e6322bc57d4e4e62e142789c613ce5225d73ce845",
      "urls": [
-      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part002",
-      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part002",
-      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part002",
-      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.4.02/part002"
+      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part002",
+      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part002",
+      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part002",
+      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.5.04/part002"
      ]
     },
     {
      "size": 8388608,
-     "sha256": "3d2d1689faf8bc4517145491ee034ace0ee1926fb4c4aa926dd463a5daec0881",
+     "sha256": "6b8e708be463bf13c21fa121b784b6708009f47f1ae1256063cc3f8f8797f32d",
      "urls": [
-      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part003",
-      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part003",
-      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part003",
-      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.4.02/part003"
+      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part003",
+      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part003",
+      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part003",
+      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.5.04/part003"
      ]
     },
     {
      "size": 8388608,
-     "sha256": "c71087455bfbbd911facce6aadeef5aee91f0e4b699325af4ae407f5dc7c0f01",
+     "sha256": "8b73cf063eba8ea632e269b19e19adec668f4fc9966214b59141315fad537228",
      "urls": [
-      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part004",
-      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part004",
-      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part004",
-      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.4.02/part004"
+      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part004",
+      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part004",
+      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part004",
+      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.5.04/part004"
      ]
     },
     {
      "size": 8388608,
-     "sha256": "6c206d0f8c974a04709f57d04c906e5d983dda0f1d6f5c36d960682237bf9cde",
+     "sha256": "75e7f99648d640e3783c6ffa9dec21e0d2c301efdd01fa7080c2040c3ea4584f",
      "urls": [
-      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part005",
-      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part005",
-      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part005",
-      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.4.02/part005"
+      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part005",
+      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part005",
+      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part005",
+      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.5.04/part005"
      ]
     },
     {
      "size": 8388608,
-     "sha256": "86d4619ce625f64251270d503a136d4b09472e62c1659d66383117c59280bf88",
+     "sha256": "6ba9300635169cee1d82d094fc6f91865b1278cdb10b5ec364c27237da53db25",
      "urls": [
-      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part006",
-      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part006",
-      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part006",
-      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.4.02/part006"
+      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part006",
+      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part006",
+      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part006",
+      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.5.04/part006"
      ]
     },
     {
      "size": 8388608,
-     "sha256": "757f9fd05cef5d129007aae9d57e1318518673dd44cf34f16d8620a0687bc525",
+     "sha256": "12b0c6f6f414744f15f999c951820228c9d6c53c91bed8617b7b93234d404f18",
      "urls": [
-      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part007",
-      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part007",
-      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part007",
-      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.4.02/part007"
+      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part007",
+      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part007",
+      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part007",
+      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.5.04/part007"
      ]
     },
     {
      "size": 8388608,
-     "sha256": "fdfc8ac329a6b35e6fa9e1253c2fd071a74c8dbefdae8a5554feb76ac81f7890",
+     "sha256": "0f665eb6a63dcb0f2c0d2b9ad6e2602f23b18e5efa89e829cecc22c00e1f44d3",
      "urls": [
-      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part008",
-      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part008",
-      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part008",
-      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.4.02/part008"
+      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part008",
+      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part008",
+      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part008",
+      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.5.04/part008"
      ]
     },
     {
      "size": 8388608,
-     "sha256": "1b0fa78fc031d43019eb3b43cec2fc05fe488931e722ce97eba00601f5844431",
+     "sha256": "b8fba7b73f8e5a5e7850492603d34a6242e9c9d676e50e5fc39ef59927a3f621",
      "urls": [
-      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part009",
-      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part009",
-      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part009",
-      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.4.02/part009"
+      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part009",
+      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part009",
+      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part009",
+      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.5.04/part009"
      ]
     },
     {
      "size": 8388608,
-     "sha256": "d3378c3983fb1af7596be6e8c2e8a069417093e5b8050e55d864763cd68845c4",
+     "sha256": "d172d6762dc716f7ebb8068e0952e9e87c7a9d0128becce1969666c522716a12",
      "urls": [
-      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part010",
-      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part010",
-      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part010",
-      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.4.02/part010"
+      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part010",
+      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part010",
+      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part010",
+      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.5.04/part010"
      ]
     },
     {
      "size": 8388608,
-     "sha256": "3440547f0ce83672196a095f09e7f1d9a4ea780f217b35de4108b8cb61924454",
+     "sha256": "0d19915fd495abcbf3d12d3a1dbab27e7ee515a05dbd944a37f6a94ac8f7465b",
      "urls": [
-      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part011",
-      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part011",
-      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part011",
-      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.4.02/part011"
+      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part011",
+      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part011",
+      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part011",
+      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.5.04/part011"
      ]
     },
     {
      "size": 8388608,
-     "sha256": "7c640efbb678bd5bee4b0e800852146a843f46ee487903ae0b36a017975bb31a",
+     "sha256": "ba5b1bc102b1be84c1b0e437ab65bbf279594bf29f0ab774d8b4b53590182fca",
      "urls": [
-      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part012",
-      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part012",
-      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part012",
-      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.4.02/part012"
+      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part012",
+      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part012",
+      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part012",
+      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.5.04/part012"
      ]
     },
     {
      "size": 8388608,
-     "sha256": "a890649bc4df70be6bf1536a6a387574c499278030d50a9495fe7c95eead13b0",
+     "sha256": "717cab2698749432b0e64ab640d3d9733e8d59ff36e8b4b053b845696e7ce884",
      "urls": [
-      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part013",
-      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part013",
-      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part013",
-      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.4.02/part013"
+      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part013",
+      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part013",
+      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part013",
+      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.5.04/part013"
      ]
     },
     {
-     "size": 6921172,
-     "sha256": "fff6b2526ab29ffa0fdfbca056615579f164532d25abe83643c2c50a7d379d5a",
+     "size": 8388608,
+     "sha256": "37aac82822c96f5d899b68169d695514e51ffdeedcae0cd7ed9047775c8c2124",
      "urls": [
-      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part014",
-      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part014",
-      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.4.02/part014",
-      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.4.02/part014"
+      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part014",
+      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part014",
+      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part014",
+      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.5.04/part014"
+     ]
+    },
+    {
+     "size": 2190019,
+     "sha256": "b7b5fe853119a9c373374c5c42f291fb0e693b9ed1851c35eda1c5f4cbe06c79",
+     "urls": [
+      "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part015",
+      "https://fastly.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part015",
+      "https://gcore.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gbox-1.8.5.04/part015",
+      "https://raw.githubusercontent.com/15482105zl-wq/DustGo/packages/gbox-1.8.5.04/part015"
      ]
     }
    ]

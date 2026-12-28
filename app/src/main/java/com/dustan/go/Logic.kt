@@ -10,9 +10,9 @@ enum class Status { OK, OUTDATED, MISSING, MISMATCH, DISABLED, UNKNOWN, UNVERIFI
 
 data class ComponentDef(val id: String, val name: String, val pkg: String, val desc: String)
 val COMPONENTS = listOf(
-    ComponentDef("gsf", "谷歌服务框架", "com.google.android.gsf", "三件套的基础，先装它"),
-    ComponentDef("gms", "Play 服务", "com.google.android.gms", "谷歌应用运行靠它，版本太旧容易闪退、登不上"),
-    ComponentDef("vending", "Play 商店", "com.android.vending", "下载和更新谷歌应用的地方"),
+    ComponentDef("gsf", "服务框架", "com.google.android.gsf", "谷歌服务的基础，先装它。"),
+    ComponentDef("gms", "Play 服务", "com.google.android.gms", "谷歌应用运行靠它，第二个装。"),
+    ComponentDef("vending", "Play 商店", "com.android.vending", "下载谷歌应用的地方，最后装。"),
     ComponentDef("gbox", "华为 Gbox 辅助", "com.gbox.android", "华为 / 荣耀手机走 Gbox，不装三件套"),
 )
 
