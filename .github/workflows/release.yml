@@ -23,8 +23,8 @@ jobs:
             app/build/outputs/apk/release/app-release-unsigned.apk
           $BT/apksigner verify --print-certs DustGo-${GITHUB_REF_NAME}.apk
           SIZE=$(stat -c%s DustGo-${GITHUB_REF_NAME}.apk)
-          echo "APK size: $SIZE bytes (R8 shrunk, gate 8000000)"
-          if [ "$SIZE" -gt 8000000 ]; then echo "::error::APK $SIZE exceeds 8000000 gate"; exit 1; fi
+          echo "APK size: $SIZE bytes (R8 shrunk, gate 3000000)"
+          if [ "$SIZE" -gt 3000000 ]; then echo "::error::APK $SIZE exceeds 3000000 gate"; exit 1; fi
       - name: Upload R8 mapping (crash de-obfuscation)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v4
