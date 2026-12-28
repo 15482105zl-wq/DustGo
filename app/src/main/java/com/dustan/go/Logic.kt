@@ -14,7 +14,11 @@ val COMPONENTS = listOf(
     ComponentDef("gms", "Play 服务", "com.google.android.gms", "谷歌应用运行靠它，第二个装。"),
     ComponentDef("vending", "Play 商店", "com.android.vending", "下载谷歌应用的地方，最后装。"),
     ComponentDef("gbox", "华为 Gbox 辅助", "com.gbox.android", "华为 / 荣耀手机走 Gbox，不装三件套"),
+    ComponentDef("gspace", "GSpace 辅助", "com.gspace.android", "备选沙盒，有广告"),
 )
+
+/** Huawei dialog direct-download entries, in display order (GBox first, GSpace backup). */
+val HUAWEI_COMPONENTS = COMPONENTS.drop(3)
 
 /** API level -> Android release major; 0 = not yet adapted (SDK > 37), 11 = below minimum. */
 fun androidRelease(sdk: Int): Int = when (sdk) { 31, 32 -> 12; 33 -> 13; 34 -> 14; 35 -> 15; 36 -> 16; 37 -> 17; else -> if (sdk < 31) 11 else 0 }

@@ -292,4 +292,24 @@ class LogicTest {
         assertEquals(a, pickLatestRelease(listOf(a)))
         assertNull(pickLatestRelease(emptyList()))
     }
+    @Test fun huaweiDialogComponents() {
+        // dialog order: GBox first, GSpace backup; both carry pinned cert + expected pkg
+        assertEquals(listOf("gbox", "gspace"), HUAWEI_COMPONENTS.map { it.id })
+        assertEquals(listOf("com.gbox.android", "com.gspace.android"), HUAWEI_COMPONENTS.map { it.pkg })
+        HUAWEI_COMPONENTS.forEach {
+            assertTrue(PINNED_CERTS[it.id]!!.isNotEmpty())
+            assertEquals(it.pkg, EXPECTED_PKG[it.id])
+        }
+        // home cards stay the three core components
+        assertEquals(listOf("gsf", "gms", "vending"), COMPONENTS.take(3).map { it.id })
+    }
+    @Test fun huaweiInstalledStates() {
+        assertEquals(Status.MISSING, evaluate("gbox", null, 34, "1.8.5.04").first)
+        assertEquals(Status.OK, evaluate("gbox", info("1.8.4.02"), 34, "1.8.5.04").first)
+        assertEquals(Status.MISSING, evaluate("gspace", null, 34, "2.3.3").first)
+        assertEquals(Status.OUTDATED, evaluate("gspace", info("2.3.2"), 34, "2.3.3").first)
+        assertEquals(Status.OK, evaluate("gspace", info("2.3.3"), 34, "2.3.3").first)
+        assertTrue(shouldShowDownload(Status.MISSING)); assertTrue(shouldShowDownload(Status.OUTDATED))
+        assertFalse(shouldShowDownload(Status.OK))
+    }
 }

@@ -56,7 +56,7 @@ private val Amber = Color(0xFFB45309); private val Red = Color(0xFFC22F2F); priv
 const val SITE = "https://dustan.lovable.app"
 const val CONNECT_TEXT = "测一下能不能连上谷歌。连不上，去领取免费订阅，开启后再测。"
 const val HUAWEI_TEXT = """华为鸿蒙 4.x 及以下机型请勿直接安装三件套，装了也用不了。
-1. 点本页「网盘下载」，进入华为Gbox辅助文件夹，下载 GBox（首选，无广告）或 GSpace（备选，有广告）。
+1. 点下面「下载 GBox」（首选，无广告）或「下载 GSpace」（备选，有广告），下载后按提示安装。
 2. 安装后打开 GBox，在里面添加 Play 商店等谷歌应用。
 3. 在 GBox 里登录谷歌账号，建议使用不重要的小号，消息推送可能延迟。
 鸿蒙 5.0 以上机型目前暂无稳定方案，建议使用其他品牌设备。
@@ -241,8 +241,65 @@ fun sizeText(bytes: Long): String =
     if (showHuawei) {
         AlertDialog(
             onDismissRequest = { showHuawei = false },
-            text = { Text(HUAWEI_TEXT, fontSize = 13.sp, color = Ink) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(HUAWEI_TEXT, fontSize = 13.sp, color = Ink)
+                    Spacer(Modifier.height(10.dp))
+                    HUAWEI_COMPONENTS.forEach { c -> HuaweiDownload(c, vm, sdk) }
+                }
+            },
             confirmButton = { TextButton(onClick = { showHuawei = false }) { Text("知道了") } })
+    }
+}
+
+/** One direct-download row inside the Huawei dialog; reuses the same download state as home cards. */
+@Composable fun HuaweiDownload(c: ComponentDef, vm: AppViewModel, sdk: Int) {
+    val ctx = LocalContext.current
+    val entry = pickEntry(vm.entries, c.id, sdk)
+    val st = evaluate(c.id, installedInfo(ctx, c.pkg), sdk, entry?.version)
+    val dl = vm.downloads[c.id] ?: DlState()
+    val label = if (c.id == "gbox") "GBox" else "GSpace"
+    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(label + if (entry != null) " · ${entry.version} · ${sizeText(entry.size)}" else "",
+                fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Ink,
+                modifier = Modifier.weight(1f))
+            when {
+                dl.busy -> PillBtn("取消下载") { vm.cancelDownload(c.id) }
+                dl.readyApk != null -> PillBtn("继续安装") { vm.installReady(c.id) }
+                shouldShowDownload(st.first) -> PillBtn(
+                    if (st.first == Status.MISSING) "下载 $label" else "更新 $label") {
+                    when (vm.configState) {
+                        ConfigState.FAILED -> vm.loadConfig()
+                        ConfigState.LOADING -> {}
+                        ConfigState.OK ->
+                            if (entry == null || entry.chunks.isEmpty())
+                                vm.downloads[c.id] = DlState(msg = "安装包清单还没更新好，请稍后再试。")
+                            else vm.startDownload(entry)
+                    }
+                }
+                else -> Text(if (st.first == Status.OK) "✓ 已装好" else st.second,
+                    color = statusColor(st.first), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            }
+        }
+        if (st.first != Status.OK)
+            Text(st.second, fontSize = 12.sp, color = statusColor(st.first))
+        if (st.first == Status.DISABLED)
+            Text("已停用不用重新下载，请到手机「设置 → 应用」里找到它并开启。",
+                fontSize = 12.sp, color = Sub)
+        if (dl.installOpened && st.first != Status.OK)
+            Text("如果刚才安装没成功（提示签名冲突或版本过低），请先卸载旧版再点下载安装。",
+                fontSize = 12.sp, color = Amber)
+        if (dl.msg.isNotEmpty()) Text(dl.msg, fontSize = 12.sp, color = Sub)
+        if (dl.busy) {
+            Spacer(Modifier.height(6.dp))
+            LinearProgressIndicator(progress = { dl.fraction }, modifier = Modifier.fillMaxWidth())
+        }
+        if (shouldShowDownload(st.first) && vm.configState == ConfigState.FAILED)
+            Text("清单读取失败，请点重试", fontSize = 13.sp, color = Red)
+        if (shouldShowDownload(st.first) && vm.configState == ConfigState.LOADING)
+            Text("清单正在读取", fontSize = 13.sp, color = Sub)
     }
 }
 
