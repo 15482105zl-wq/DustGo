@@ -119,7 +119,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         } else if (Foreground.isForeground) {
                             val err = openInstaller(ctx, result.apk)
                             downloads[entry.id] = DlState(
-                                msg = err ?: "已打开系统安装，装完回来点复检。",
+                                msg = err ?: "已打开系统安装，装完回来自动检测。",
                                 readyApk = if (err != null) result.apk.absolutePath else null,
                                 installOpened = err == null)
                         } else {
@@ -148,7 +148,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun installReady(id: String) {
         val path = downloads[id]?.readyApk ?: return
         val err = openInstaller(ctx, File(path))
-        downloads[id] = DlState(msg = err ?: "已打开系统安装，装完回来点复检。",
+        downloads[id] = DlState(msg = err ?: "已打开系统安装，装完回来自动检测。",
             readyApk = if (err != null) path else null, installOpened = err == null)
     }
 

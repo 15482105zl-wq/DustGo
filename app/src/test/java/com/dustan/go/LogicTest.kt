@@ -292,4 +292,9 @@ class LogicTest {
         assertNull(redirectTarget("https://a.example/y", null))
         assertNull(redirectTarget("https://a.example/y", "  "))
     }
+
+    @Test fun redirectCodesNarrowed() {
+        listOf(301, 302, 303, 307, 308).forEach { assertTrue(isRedirectCode(it)) }
+        listOf(200, 300, 304, 305, 306, 400).forEach { assertFalse(isRedirectCode(it)) }
+    }
 }

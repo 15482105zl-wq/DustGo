@@ -425,6 +425,17 @@ fun testGoogle(): String {
             PillBtn("继续安装") { vm.installUpdateReady() }
         }
         Spacer(Modifier.height(18.dp))
+        Card {
+            Text("开源项目", fontWeight = FontWeight.Bold, color = Ink)
+            Text("DustGo 是开源软件，源代码公开在 GitHub，任何人都可以查看、学习和改进。",
+                fontSize = 12.sp, color = Sub)
+            Row {
+                LinkText("GitHub 源代码") { msg = openUrl(ctx, "https://github.com/15482105zl-wq/DustGo") ?: "" }
+                Spacer(Modifier.width(18.dp))
+                LinkText("开源许可证") { msg = openUrl(ctx, "https://github.com/15482105zl-wq/DustGo/blob/main/LICENSE") ?: "" }
+            }
+            Text("许可证：Apache License 2.0", fontSize = 12.sp, color = Sub)
+        }
         LinkText("官方网站") { msg = openUrl(ctx, SITE) ?: "" }
         if (msg.isNotEmpty()) Text(msg, fontSize = 13.sp, color = Red, textAlign = TextAlign.Center)
     }

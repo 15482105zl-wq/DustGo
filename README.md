@@ -16,3 +16,9 @@
 ## 网站
 
 https://dustan.lovable.app
+
+## 开源与许可证
+
+DustGo 是开源软件，源代码公开在本仓库，任何人都可以查看、学习和改进。
+
+许可证：Apache License 2.0，全文见 [LICENSE](LICENSE)。

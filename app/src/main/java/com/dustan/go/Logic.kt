@@ -108,6 +108,9 @@ class GenerationGuard {
 /** Only https download urls are ever used. */
 fun httpsOnly(urls: List<String>): List<String> = urls.filter { it.startsWith("https://") }
 
+/** Only real redirect codes are followed; other 3xx (e.g. 304) go back to the caller. */
+fun isRedirectCode(code: Int): Boolean = code in intArrayOf(301, 302, 303, 307, 308)
+
 /** Resolve a redirect Location against the current url; null unless the target stays https. */
 fun redirectTarget(current: String, location: String?): String? {
     if (location.isNullOrBlank()) return null

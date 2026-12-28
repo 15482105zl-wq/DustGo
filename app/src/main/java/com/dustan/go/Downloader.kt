@@ -46,7 +46,7 @@ fun openConn(url: String, accept: String? = null,
             instanceFollowRedirects = false
         }
         val code = c.responseCode
-        if (code !in 300..399) return c
+        if (!isRedirectCode(code)) return c
         val next = redirectTarget(current, c.getHeaderField("Location"))
         c.disconnect()
         if (next == null) throw IOException("redirect to non-https refused")
