@@ -118,10 +118,10 @@ class LogicTest {
     }
     @Test fun releaseParse() {
         val j = """{"tag_name":"v1.0.1","html_url":"https://github.com/x/y/releases/tag/v1.0.1",
-            "assets":[{"name":"DustGo-v1.0.1.apk","size":123,"browser_download_url":"https://github.com/dl",
+            "assets":[{"name":"DustGo-v1.0.1.apk","size":123,"browser_download_url":"https://github.com/15482105zl-wq/DustGo/releases/download/v1.0.1/DustGo-v1.0.1.apk","digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
                         "url":"https://api.github.com/assets/1"}]}"""
         val r = parseRelease(j)!!
-        assertEquals("1.0.1", r.version); assertEquals(2, r.apkUrls.size); assertEquals(123L, r.apkSize)
+        assertEquals("1.0.1", r.version); assertEquals(2, r.apkUrls.size); assertEquals(123L, r.apkSize); assertEquals("b".repeat(64), r.apkSha256)
         assertNull(parseRelease("""{"assets":[]}"""))
         assertNull(parseRelease("""{"tag_name":"v1.0.1","assets":[]}"""))
     }
@@ -410,5 +410,15 @@ class LogicTest {
             {"name":"DustOra-2.0.59-arm64-v8a.apk","size":2,"digest":"sha256:$sha",
              "browser_download_url":"https://github.com/15482105zl-wq/DustOra/releases/download/2.0.59/DustOra-2.0.59-arm64-v8a.apk"}]}"""
         assertEquals(2L, parseOpenAppLatest(ora, oraJson)!!.size)
+        // First bad asset no longer abandons the rest; wrong-repo url skipped.
+        val mixed = """{"tag_name":"v1.7.17","assets":[
+            {"name":"bad.apk","size":0,"digest":"","browser_download_url":"https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.17/bad.apk"},
+            {"name":"evil.apk","size":9,"digest":"sha256:$sha","browser_download_url":"https://github.com/evil/DustSkip/releases/download/v1.7.17/evil.apk"},
+            {"name":"dustskip-latest.apk","size":777,"digest":"sha256:$sha","browser_download_url":"https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.17/dustskip-latest.apk"}]}"""
+        assertEquals(777L, parseOpenAppLatest(skip, mixed)!!.size)
+        assertFalse(isTestAssetName("dustskip-latest.apk"))
+        assertTrue(isTestAssetName("dustskip-test.apk")); assertTrue(isTestAssetName("app-debug.apk"))
+        assertFalse(readyHashOk("", sha)); assertFalse(readyHashOk(sha, null))
+        assertTrue(readyHashOk(sha, sha.uppercase()))
     }
 }

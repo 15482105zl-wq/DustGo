@@ -66,17 +66,25 @@ fun parseOpenAppLatest(app: OpenApp, json: String): OpenApp? {
     for (i in 0 until assets.length()) {
         val a = assets.optJSONObject(i) ?: continue
         val name = a.optString("name")
-        if (!name.endsWith(".apk") || "test" in name.lowercase() || "debug" in name.lowercase()) continue
+        if (!name.endsWith(".apk") || isTestAssetName(name)) continue
         if (app.abi != null && app.abi !in name) continue
         val size = a.optLong("size")
         val sha = a.optString("digest").removePrefix("sha256:").trim().lowercase()
         val url = a.optString("browser_download_url")
-        if (size <= 0 || !sha.matches(Regex("[0-9a-f]{64}"))) return null
-        if (!url.startsWith("https://github.com/")) return null
+        if (size <= 0 || !sha.matches(Regex("[0-9a-f]{64}"))) continue
+        if (!url.startsWith(app.sourceUrl + "/releases/download/")) continue
         return app.copy(downloadUrl = url, size = size, sha256 = sha, version = version)
     }
     return null
 }
+
+/** Test/debug asset names only as whole tokens, so "latest.apk" is not mistaken for a test build. */
+fun isTestAssetName(name: String): Boolean =
+    Regex("(^|[-_.])(test|debug)([-_.]|$)").containsMatchIn(name.lowercase())
+
+/** Ready-APK re-verify gate: a blank expected hash never passes. */
+fun readyHashOk(expected: String, actual: String?): Boolean =
+    expected.isNotBlank() && actual != null && actual.equals(expected, true)
 
 /** API level -> Android release major; 0 = not yet adapted (SDK > 37), 11 = below minimum. */
 fun androidRelease(sdk: Int): Int = when (sdk) { 31, 32 -> 12; 33 -> 13; 34 -> 14; 35 -> 15; 36 -> 16; 37 -> 17; else -> if (sdk < 31) 11 else 0 }
@@ -374,11 +382,14 @@ fun parseRelease(json: String): ReleaseInfo? {
     val assets = o.optJSONArray("assets") ?: return null
     for (i in 0 until assets.length()) {
         val a = assets.optJSONObject(i) ?: continue
-        if (a.optString("name").endsWith(".apk")) {
-            val urls = listOf(a.optString("browser_download_url"), a.optString("url")).filter { it.isNotBlank() }
-            if (urls.isEmpty()) return null
-            return ReleaseInfo(tag, o.optString("html_url"), urls, a.optLong("size"))
-        }
+        val name = a.optString("name")
+        if (!name.endsWith(".apk") || isTestAssetName(name)) continue
+        val dl = a.optString("browser_download_url")
+        if (!dl.startsWith("https://github.com/15482105zl-wq/DustGo/releases/download/")) continue
+        val urls = listOf(dl, a.optString("url")).filter { it.isNotBlank() }
+        val sha = a.optString("digest").removePrefix("sha256:").trim().lowercase()
+            .takeIf { it.matches(Regex("[0-9a-f]{64}")) } ?: ""
+        return ReleaseInfo(tag, o.optString("html_url"), urls, a.optLong("size"), sha)
     }
     return null
 }
