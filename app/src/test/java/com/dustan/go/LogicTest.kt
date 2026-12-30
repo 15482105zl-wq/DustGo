@@ -447,31 +447,31 @@ class LogicTest {
         assertEquals("https://api.github.com/repos/15482105zl-wq/DustSkip/releases/latest",
             openAppLatestApiUrl(skip))
         val sha = "a".repeat(64)
-        val json = """{"tag_name":"v1.7.17","draft":false,"prerelease":false,"assets":[
-            {"name":"dustskip-v1.7.17.apk","size":12345,"digest":"sha256:$sha",
-             "browser_download_url":"https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.17/dustskip-v1.7.17.apk"}]}"""
+        val json = """{"tag_name":"v1.7.22","draft":false,"prerelease":false,"assets":[
+            {"name":"dustskip-v1.7.22.apk","size":12345,"digest":"sha256:$sha",
+             "browser_download_url":"https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.22/dustskip-v1.7.22.apk"}]}"""
         val r = parseOpenAppLatest(skip, json)!!
-        assertEquals("1.7.17", r.version); assertEquals(12345L, r.size); assertEquals(sha, r.sha256)
-        assertTrue(r.downloadUrl.endsWith("dustskip-v1.7.17.apk"))
+        assertEquals("1.7.22", r.version); assertEquals(12345L, r.size); assertEquals(sha, r.sha256)
+        assertTrue(r.downloadUrl.endsWith("dustskip-v1.7.22.apk"))
         assertEquals(skip.certSha256, r.certSha256) // signer stays pinned
         // Older tag, prerelease, missing digest, non-github url: all fall back (null).
-        assertEquals(null, parseOpenAppLatest(skip, json.replace("v1.7.17", "v1.7.15")))
+        assertEquals(null, parseOpenAppLatest(skip, json.replace("v1.7.22", "v1.7.20")))
         assertEquals(null, parseOpenAppLatest(skip, json.replace("\"prerelease\":false", "\"prerelease\":true")))
         assertEquals(null, parseOpenAppLatest(skip, json.replace("sha256:$sha", "")))
         assertEquals(null, parseOpenAppLatest(skip, json.replace("https://github.com/", "https://example.com/")))
         // ABI-pinned app only takes the matching asset.
         val ora = OPEN_APPS[0]
-        val oraJson = """{"tag_name":"2.0.59","assets":[
-            {"name":"DustOra-2.0.59-x86_64.apk","size":1,"digest":"sha256:$sha",
-             "browser_download_url":"https://github.com/15482105zl-wq/DustOra/releases/download/2.0.59/x.apk"},
-            {"name":"DustOra-2.0.59-arm64-v8a.apk","size":2,"digest":"sha256:$sha",
-             "browser_download_url":"https://github.com/15482105zl-wq/DustOra/releases/download/2.0.59/DustOra-2.0.59-arm64-v8a.apk"}]}"""
+        val oraJson = """{"tag_name":"2.0.61","assets":[
+            {"name":"DustOra-2.0.61-x86_64.apk","size":1,"digest":"sha256:$sha",
+             "browser_download_url":"https://github.com/15482105zl-wq/DustOra/releases/download/2.0.61/x.apk"},
+            {"name":"DustOra-2.0.61-arm64-v8a.apk","size":2,"digest":"sha256:$sha",
+             "browser_download_url":"https://github.com/15482105zl-wq/DustOra/releases/download/2.0.61/DustOra-2.0.61-arm64-v8a.apk"}]}"""
         assertEquals(2L, parseOpenAppLatest(ora, oraJson)!!.size)
         // First bad asset no longer abandons the rest; wrong-repo url skipped.
-        val mixed = """{"tag_name":"v1.7.17","assets":[
-            {"name":"bad.apk","size":0,"digest":"","browser_download_url":"https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.17/bad.apk"},
-            {"name":"evil.apk","size":9,"digest":"sha256:$sha","browser_download_url":"https://github.com/evil/DustSkip/releases/download/v1.7.17/evil.apk"},
-            {"name":"dustskip-v1.7.17-latest.apk","size":777,"digest":"sha256:$sha","browser_download_url":"https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.17/dustskip-v1.7.17-latest.apk"}]}"""
+        val mixed = """{"tag_name":"v1.7.22","assets":[
+            {"name":"bad.apk","size":0,"digest":"","browser_download_url":"https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.22/bad.apk"},
+            {"name":"evil.apk","size":9,"digest":"sha256:$sha","browser_download_url":"https://github.com/evil/DustSkip/releases/download/v1.7.22/evil.apk"},
+            {"name":"dustskip-v1.7.22-latest.apk","size":777,"digest":"sha256:$sha","browser_download_url":"https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.22/dustskip-v1.7.22-latest.apk"}]}"""
         assertEquals(777L, parseOpenAppLatest(skip, mixed)!!.size)
         assertFalse(isTestAssetName("dustskip-latest.apk"))
         assertTrue(isTestAssetName("dustskip-test.apk")); assertTrue(isTestAssetName("app-debug.apk"))
