@@ -383,7 +383,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 // never pop a surprise installer, keep ready for 继续安装.
                 val openAppGate = OPEN_APPS.any { openAppKey(it) == id }
                 if (!canPopInstaller(Foreground.isForeground, openAppGate, openAppsDialogOpen)) {
-                    setDl(id, DlState(msg = "下载完成，点「继续安装」。",
+                    setDl(id, DlState(msg = if (openAppGate) "下载完成，点「安装」继续。" else "下载完成，点「继续安装」。",
                         readyApk = path, readySha256 = st.readySha256,
                         readyVersion = st.readyVersion,
                         targetVersion = st.targetVersion, note = st.note))
@@ -446,9 +446,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             else DlState())
     }
 
+    /** Ids of sibling apps currently downloading/verifying (dialog single-flight gate). */
+    fun busyOpenAppIds(): Set<String> = synchronized(stateLock) {
+        OPEN_APPS.filter { downloads[openAppKey(it)]?.busy == true }.map { it.id }.toSet()
+    }
+
     fun startOpenAppDownload(app: OpenApp) {
         val key = openAppKey(app)
         if (dlOf(key)?.busy == true) return // extreme double-tap: one writer
+        // Same as DustSkip: one open-source download at a time; other
+        // apps' buttons are disabled while one is busy.
+        if (!canStartOpenAppDownload(app.id, busyOpenAppIds())) {
+            val st = dlOf(key)
+            setDl(key, (st ?: DlState()).copy(busy = false,
+                msg = "正在下载其他应用，请先完成或取消。"))
+            return
+        }
         if (app.abi != null && app.abi !in Build.SUPPORTED_ABIS.toList()) {
             setDl(key, DlState(msg = "这台手机不支持 ${app.abi}，装不了 ${app.name}。")); return
         }
@@ -509,7 +522,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (!guard.isCurrent(gen)) return@run
                 when (result) {
-                    is DlResult.Failed -> setDl(key, DlState(msg = fallbackNote + result.message))
+                    is DlResult.Failed -> {
+                        // Same as DustSkip: a failed direct download opens the
+                        // release page so the user can pick the package there.
+                        // Storage failures stay in-app (the release page cannot
+                        // fix them); a closed dialog/background never pops a browser.
+                        val storageFailure = "存储" in result.message
+                        val opened = if (!storageFailure && Foreground.isForeground &&
+                            openAppsDialogOpen)
+                            openUrl(ctx, openAppReleasePageUrl(resolvedApp)) == null else false
+                        setDl(key, DlState(msg = fallbackNote + result.message +
+                            if (opened) "已打开发布页，请在里面选安装包。" else ""))
+                    }
                     is DlResult.Ready -> {
                         val info = withContext(Dispatchers.IO) { archiveInfo(ctx, result.apk) }
                         if (!guard.isCurrent(gen)) return@run
@@ -537,7 +561,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                     targetVersion = resolvedApp.version))
                             }
                             else -> setDl(key, DlState(
-                                msg = fallbackNote + "下载完成，点「继续安装」。",
+                                msg = fallbackNote + "下载完成，点「安装」继续。",
                                 readyApk = result.apk.absolutePath,
                                 readySha256 = resolvedApp.sha256,
                                 readyVersion = resolvedApp.version,
@@ -561,6 +585,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun redownloadOpenApp(app: OpenApp) {
         val key = openAppKey(app)
         if (jobOf(key)?.isActive == true) return // never delete files under a running task
+        if (!canStartOpenAppDownload(app.id, busyOpenAppIds())) return // single-flight
         val guard = dlGuards.getOrPut(key) { GenerationGuard() }
         val gen = guard.next()
         setDl(key, DlState(busy = true, msg = "准备重新下载…"))

@@ -328,13 +328,14 @@ class LogicTest {
     }
 
     @Test fun openAppsLatestReleaseAndArm64Note() {
-        assertEquals(listOf("DustOra 输入法", "DustSkip"), OPEN_APPS.map { it.name })
+        assertEquals(listOf("DustOra 输入法", "DustSkip", "DustSpeak"), OPEN_APPS.map { it.name })
         OPEN_APPS.forEach { app ->
             assertTrue(app.downloadUrl.contains("/releases/download/"))
             assertTrue(app.downloadUrl.endsWith(".apk"))
             assertTrue(app.sourceUrl.startsWith("https://github.com/15482105zl-wq/"))
             assertFalse(app.desc.contains("2.0.58"))
             assertFalse(app.desc.contains("1.7.16"))
+            assertFalse(app.desc.contains("1.0.18"))
             assertFalse(app.desc.contains("测试中"))
         }
         assertTrue(OPEN_APPS[0].desc.contains("仅限 arm64 设备"))
@@ -344,7 +345,7 @@ class LogicTest {
         assertEquals("1.7.16", OPEN_APPS[1].version)
         assertEquals(5348430L, OPEN_APPS[1].size)
         assertEquals("04a0193ad301e42870ad26d58dc864517ecf5b5a05368dac375faaa2c89e2ee6", OPEN_APPS[1].sha256)
-        assertEquals(listOf("com.dustan.dustora", "com.dustan.skipread"), OPEN_APPS.map { it.pkg })
+        assertEquals(listOf("com.dustan.dustora", "com.dustan.skipread", "com.dustan.speak"), OPEN_APPS.map { it.pkg })
         OPEN_APPS.forEach { assertTrue(it.size > 0) }
         OPEN_APPS.forEach { app ->
             assertTrue(app.sha256.matches(Regex("[0-9a-f]{64}")))
@@ -355,6 +356,40 @@ class LogicTest {
             assertFalse(verifyOpenApp(app, "com.example.fake", app.certSha256.toList()))
         }
         assertEquals("arm64-v8a", OPEN_APPS[0].abi)
+        // DustSpeak pinned fallback matches its formal release asset.
+        assertEquals("1.0.18", OPEN_APPS[2].version)
+        assertEquals(6681859L, OPEN_APPS[2].size)
+        assertEquals("05974bc0a522f7c509d50a308d2bb3a9992127e274ca7e4dc324ea0d02ebac0c",
+            OPEN_APPS[2].sha256)
+        assertTrue(OPEN_APPS[2].desc.contains("二选一"))
+    }
+
+    @Test fun openAppDownloadStatesMatchDustSkip() {
+        // Button labels: resolving / percent / install / idle.
+        assertEquals("正在查找下载…", openAppDownloadLabel(true, 0f, false))
+        assertEquals("正在下载 45%", openAppDownloadLabel(true, 0.45f, false))
+        assertEquals("正在下载 100%", openAppDownloadLabel(true, 1.5f, false))
+        assertEquals("安装", openAppDownloadLabel(false, 0f, true))
+        assertEquals("下载安装包", openAppDownloadLabel(false, 0f, false))
+        // One download at a time: another busy app blocks starting.
+        assertTrue(canStartOpenAppDownload("dustskip", emptySet()))
+        assertFalse(canStartOpenAppDownload("dustskip", setOf("dustora")))
+        assertFalse(canStartOpenAppDownload("dustspeak", setOf("dustora", "dustskip")))
+        // Failure opens the release page of that app.
+        assertEquals("https://github.com/15482105zl-wq/DustSpeak/releases/latest",
+            openAppReleasePageUrl(OPEN_APPS[2]))
+        // Dynamic latest resolves for DustSpeak assets too.
+        val speak = OPEN_APPS[2]
+        val sha = "b".repeat(64)
+        val json = """{"tag_name":"v1.0.19","draft":false,"prerelease":false,"assets":[
+            {"name":"DustSpeak-1.0.19.apk","size":777,"digest":"sha256:$sha",
+             "browser_download_url":"https://github.com/15482105zl-wq/DustSpeak/releases/download/v1.0.19/DustSpeak-1.0.19.apk"}]}"""
+        val resolved = parseOpenAppLatest(speak, json)!!
+        assertEquals("1.0.19", resolved.version)
+        assertEquals(777L, resolved.size)
+        assertTrue(isAllowedDownloadUrl(resolved.downloadUrl))
+        assertFalse(isAllowedDownloadUrl(
+            "https://github.com/15482105zl-wq/DustSpeak/releases/download/v1.0.19/Other-1.0.19.apk"))
     }
 
     @Test fun cleanupOpenAppCacheNeverDeletesInUseSibling() {

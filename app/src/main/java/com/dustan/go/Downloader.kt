@@ -806,7 +806,7 @@ fun openInstaller(ctx: Context, apk: File): String? {
         if (Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) {
             ctx.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:${ctx.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            return "请先允许 DustGo 安装应用，打开开关后回来点「继续安装」。"
+            return "先允许 DustGo 安装未知应用，再点一次安装。"
         }
         val uri = FileProvider.getUriForFile(ctx, "com.dustan.go.files", apk)
         ctx.startActivity(Intent(Intent.ACTION_VIEW)

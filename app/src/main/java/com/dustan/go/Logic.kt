@@ -43,7 +43,36 @@ val OPEN_APPS = listOf(
         "04a0193ad301e42870ad26d58dc864517ecf5b5a05368dac375faaa2c89e2ee6",
         setOf("a33024ce21dbac49fc7c23da9f1c7d1fbde188770b3bf24be6311c056fc6770e"), "1.7.16",
     ),
+    OpenApp(
+        "dustspeak", "DustSpeak", "com.dustan.speak",
+        "通知朗读应用。来通知就念给你听，只念勾选的应用，开车或忙时不用看手机；最近通知记录只存在本机。与 DustSkip 的通知朗读二选一，不要两个同时开。正式版，源代码公开在 GitHub，开源免费，无广告、无内购。",
+        "https://github.com/15482105zl-wq/DustSpeak/releases/download/v1.0.18/DustSpeak-1.0.18.apk",
+        "https://github.com/15482105zl-wq/DustSpeak", 6681859,
+        "05974bc0a522f7c509d50a308d2bb3a9992127e274ca7e4dc324ea0d02ebac0c",
+        setOf("8526a9d3ef728d0952caf56f946a420be48e082cca55025f712a418f47c6af71"), "1.0.18",
+    ),
 )
+
+/**
+ * Open-source dialog download button label, same states as DustSkip:
+ * resolving, downloading with percent, downloaded (install), idle.
+ */
+fun openAppDownloadLabel(busy: Boolean, fraction: Float, ready: Boolean): String = when {
+    busy && fraction > 0f -> "正在下载 ${(fraction.coerceIn(0f, 1f) * 100).toInt()}%"
+    busy -> "正在查找下载…"
+    ready -> "安装"
+    else -> "下载安装包"
+}
+
+/**
+ * One open-source download at a time, same as DustSkip: while any sibling
+ * app is busy, starting another is refused (its button is disabled too).
+ */
+fun canStartOpenAppDownload(appId: String, busyAppIds: Set<String>): Boolean =
+    busyAppIds.isEmpty() || busyAppIds == setOf(appId)
+
+/** Release page opened when an in-app download fails, same as DustSkip. */
+fun openAppReleasePageUrl(app: OpenApp): String = app.sourceUrl + "/releases/latest"
 
 
 /** GitHub API latest-release address for a sibling app, derived from its source repo. */
@@ -714,7 +743,8 @@ fun isAllowedDownloadUrl(url: String): Boolean {
         "github.com" -> Regex(
             "/15482105zl-wq/(DustGo/releases/download/v\\d+(\\.\\d+){0,5}/DustGo-v\\d+(\\.\\d+){0,5}\\.apk" +
             "|DustOra/releases/download/\\d+(\\.\\d+){0,5}/DustOra-\\d+(\\.\\d+){0,5}-arm64-v8a\\.apk" +
-            "|DustSkip/releases/download/v\\d+(\\.\\d+){0,5}/dustskip-v\\d+(\\.\\d+){0,5}\\.apk)")
+            "|DustSkip/releases/download/v\\d+(\\.\\d+){0,5}/dustskip-v\\d+(\\.\\d+){0,5}\\.apk" +
+            "|DustSpeak/releases/download/v\\d+(\\.\\d+){0,5}/DustSpeak-\\d+(\\.\\d+){0,5}\\.apk)")
             .matches(path)
         "api.github.com" -> Regex(
             "/repos/15482105zl-wq/DustGo/releases/assets/\\d+").matches(path)

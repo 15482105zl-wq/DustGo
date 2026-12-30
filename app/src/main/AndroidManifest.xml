@@ -11,6 +11,7 @@
         <package android:name="com.gspace.android" />
         <package android:name="com.dustan.dustora" />
         <package android:name="com.dustan.skipread" />
+        <package android:name="com.dustan.speak" />
     </queries>
     <application android:label="DustGo" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false"

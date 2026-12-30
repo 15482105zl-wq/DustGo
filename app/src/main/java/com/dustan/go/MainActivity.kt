@@ -515,7 +515,7 @@ suspend fun testGoogle(tracker: ConnTracker<HttpURLConnection>): String {
     val openAppHint = OPEN_APPS.firstNotNullOfOrNull { app ->
         val dl = vm.downloads[vm.openAppKey(app)]
         when {
-            dl?.readyApk != null -> "${app.name} 已下载好，点开继续安装"
+            dl?.readyApk != null -> "${app.name} 已下载好，点开安装"
             dl?.busy == true -> "${app.name} 正在下载…"
             dl?.installOpened == true -> "${app.name} 已打开系统安装"
             else -> null
@@ -575,7 +575,7 @@ suspend fun testGoogle(tracker: ConnTracker<HttpURLConnection>): String {
         Spacer(Modifier.height(18.dp))
         Card {
             Text("开源项目", fontWeight = FontWeight.Bold, color = Ink)
-            Text("DustGo 是开源软件，源代码公开在 GitHub，任何人都可以查看、学习和改进。我们的开源应用 DustOra、DustSkip 也在下方，可直接下载。",
+            Text("DustGo 是开源软件，源代码公开在 GitHub，任何人都可以查看、学习和改进。我们的开源应用 DustOra、DustSkip、DustSpeak 也在下方，可直接下载。",
                 fontSize = 12.sp, color = Sub)
             Row(Modifier.padding(top = 8.dp)) {
                 PillBtn("GitHub 源代码") { msg = openUrl(ctx, "https://github.com/15482105zl-wq/DustGo") ?: "" }
@@ -585,7 +585,7 @@ suspend fun testGoogle(tracker: ConnTracker<HttpURLConnection>): String {
             Text("许可证：Apache License 2.0", fontSize = 12.sp, color = Sub)
         }
         ListRow("我们的开源应用",
-            openAppHint ?: "DustOra · DustSkip 免费开源") { appMsg = ""; showApps = true }
+            openAppHint ?: "DustOra · DustSkip · DustSpeak 免费开源") { appMsg = ""; showApps = true }
         if (openAppHint != null && !showApps)
             Text(openAppHint, fontSize = 13.sp, color = Amber, fontWeight = FontWeight.Bold)
         ListRow("官方网站", "dustan.lovable.app") { msg = openUrl(ctx, SITE) ?: "" }
@@ -626,18 +626,32 @@ suspend fun testGoogle(tracker: ConnTracker<HttpURLConnection>): String {
                                         modifier = Modifier.fillMaxWidth())
                                 else LinearProgressIndicator(Modifier.fillMaxWidth())
                             }
+                            // Same download states as DustSkip: one download at a
+                            // time (other apps disabled), percent on the button,
+                            // a separate cancel, install once downloaded.
+                            val otherBusy = vm.busyOpenAppIds().any { it != app.id }
                             Row(Modifier.padding(top = 10.dp)) {
                                 when {
-                                    dl.busy -> PillBtn("取消下载") { vm.cancelOpenAppDownload(app) }
-                                    dl.readyApk != null -> {
-                                        PillBtn("继续安装") { vm.installReady(vm.openAppKey(app)) }
+                                    dl.busy -> {
+                                        PillBtn(openAppDownloadLabel(true, dl.fraction, false),
+                                            enabled = false) {}
                                         Spacer(Modifier.width(10.dp))
-                                        PillBtn("重新下载") { vm.redownloadOpenApp(app) }
+                                        PillBtn("取消") { vm.cancelOpenAppDownload(app) }
                                     }
-                                    else -> PillBtn("下载") { appMsg = ""; vm.startOpenAppDownload(app) }
+                                    dl.readyApk != null -> {
+                                        PillBtn(openAppDownloadLabel(false, 0f, true),
+                                            enabled = !otherBusy) {
+                                            vm.installReady(vm.openAppKey(app)) }
+                                        Spacer(Modifier.width(10.dp))
+                                        PillBtn("重新下载", enabled = !otherBusy) {
+                                            vm.redownloadOpenApp(app) }
+                                    }
+                                    else -> PillBtn(openAppDownloadLabel(false, 0f, false),
+                                        enabled = !otherBusy) {
+                                        appMsg = ""; vm.startOpenAppDownload(app) }
                                 }
                                 Spacer(Modifier.width(10.dp))
-                                PillBtn("GitHub 源码") { appMsg = openUrl(ctx, app.sourceUrl) ?: "" }
+                                PillBtn("开源代码") { appMsg = openUrl(ctx, app.sourceUrl) ?: "" }
                             }
                             if (dl.msg.isNotEmpty()) {
                                 Spacer(Modifier.height(6.dp))
