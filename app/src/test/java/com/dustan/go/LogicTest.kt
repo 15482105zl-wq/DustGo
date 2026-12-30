@@ -333,20 +333,30 @@ class LogicTest {
             assertTrue(app.downloadUrl.contains("/releases/download/"))
             assertTrue(app.downloadUrl.endsWith(".apk"))
             assertTrue(app.sourceUrl.startsWith("https://github.com/15482105zl-wq/"))
-            assertFalse(app.desc.contains("2.0.58"))
-            assertFalse(app.desc.contains("1.7.16"))
-            assertFalse(app.desc.contains("1.0.18"))
+            assertFalse(app.desc.contains("2.0.60"))
+            assertFalse(app.desc.contains("1.7.21"))
+            assertFalse(app.desc.contains("1.0.19"))
             assertFalse(app.desc.contains("测试中"))
         }
         assertEquals("本地语音输入法：按住说话转文字，离线识别，语音不出手机；自动加标点、智能整理口语，还有 AI 改写。仅支持 arm64 机型。开源免费", OPEN_APPS[0].desc)
-        assertEquals("四项功能：自动跳广告、通知朗读、来电免打扰、运营商组件静默（支持部分品牌）；外加 Dust 岛，通知、来电、听歌、充电都能上岛显示，岛默认关闭。来电免打扰与运营商静默需要 Shizuku、安卓 13 以上，默认关闭。通知朗读与 DustSpeak 二选一，不要两个同时开。开源免费", OPEN_APPS[1].desc)
+        assertEquals("五项功能：自动跳广告、通知朗读、来电免打扰、运营商静默（支持部分品牌）、Dust 岛。Dust 岛通知、来电、听歌、充电都能上岛显示，默认关闭。来电免打扰与运营商静默需要 Shizuku、安卓 13 以上，默认关闭。通知朗读与 DustSpeak 二选一，不要两个同时开。开源免费", OPEN_APPS[1].desc)
         assertEquals("通知朗读：来通知就念给你听，只念勾选的应用，开车或忙时不用看手机；最近通知记录只存在本机。与 DustSkip 的通知朗读二选一，不要两个同时开。开源免费", OPEN_APPS[2].desc)
         assertTrue(OPEN_APPS[1].desc.contains("运营商静默"))
         assertTrue(OPEN_APPS[1].desc.contains("Dust 岛"))
-        assertTrue(OPEN_APPS[1].downloadUrl.contains("/v1.7.16/"))
-        assertEquals("1.7.16", OPEN_APPS[1].version)
-        assertEquals(5348430L, OPEN_APPS[1].size)
-        assertEquals("04a0193ad301e42870ad26d58dc864517ecf5b5a05368dac375faaa2c89e2ee6", OPEN_APPS[1].sha256)
+        // DustSkip is five functions now, Dust island counted in, not an extra.
+        assertTrue(OPEN_APPS[1].desc.startsWith("五项功能："))
+        listOf("自动跳广告", "通知朗读", "来电免打扰", "运营商静默", "Dust 岛")
+            .forEach { assertTrue(OPEN_APPS[1].desc.contains(it)) }
+        assertFalse(OPEN_APPS[1].desc.contains("四项"))
+        assertFalse(OPEN_APPS[1].desc.contains("外加"))
+        // Pinned fallbacks refreshed to current formal releases.
+        assertEquals("2.0.60", OPEN_APPS[0].version)
+        assertEquals(86879761L, OPEN_APPS[0].size)
+        assertEquals("05c43edaf8b507e610698be6d25294b84a987733e0d8a28167e46b27d38fd77c", OPEN_APPS[0].sha256)
+        assertTrue(OPEN_APPS[1].downloadUrl.contains("/v1.7.21/"))
+        assertEquals("1.7.21", OPEN_APPS[1].version)
+        assertEquals(5351310L, OPEN_APPS[1].size)
+        assertEquals("4b9f97f00e0c9be561b04e1dc98d2f38b542c78978526d7df08dc2c56546b83b", OPEN_APPS[1].sha256)
         assertEquals(listOf("com.dustan.dustora", "com.dustan.skipread", "com.dustan.speak"), OPEN_APPS.map { it.pkg })
         OPEN_APPS.forEach { assertTrue(it.size > 0) }
         OPEN_APPS.forEach { app ->
@@ -359,9 +369,9 @@ class LogicTest {
         }
         assertEquals("arm64-v8a", OPEN_APPS[0].abi)
         // DustSpeak pinned fallback matches its formal release asset.
-        assertEquals("1.0.18", OPEN_APPS[2].version)
-        assertEquals(6681859L, OPEN_APPS[2].size)
-        assertEquals("05974bc0a522f7c509d50a308d2bb3a9992127e274ca7e4dc324ea0d02ebac0c",
+        assertEquals("1.0.19", OPEN_APPS[2].version)
+        assertEquals(6710531L, OPEN_APPS[2].size)
+        assertEquals("270a392094a7bff1ddafa11a454557801d62473b79bbd148fa13e9d87009bc91",
             OPEN_APPS[2].sha256)
         assertTrue(OPEN_APPS[2].desc.contains("二选一"))
     }
