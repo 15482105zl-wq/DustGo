@@ -320,8 +320,8 @@ class LogicTest {
     @Test fun openAppsLatestReleaseAndArm64Note() {
         assertEquals(listOf("DustOra 输入法", "DustSkip"), OPEN_APPS.map { it.name })
         OPEN_APPS.forEach { app ->
-            assertTrue(app.downloadUrl.endsWith("/releases/latest"))
-            assertFalse(app.downloadUrl.contains("/releases/download/"))
+            assertTrue(app.downloadUrl.contains("/releases/download/"))
+            assertTrue(app.downloadUrl.endsWith(".apk"))
             assertTrue(app.sourceUrl.startsWith("https://github.com/15482105zl-wq/"))
             assertFalse(app.desc.contains("2.0.58"))
             assertFalse(app.desc.contains("1.7.12"))

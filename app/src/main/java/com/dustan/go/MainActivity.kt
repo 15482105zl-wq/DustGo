@@ -149,11 +149,12 @@ fun installedInfo(ctx: Context, pkg: String): InstalledInfo? = try {
         Text(text, fontWeight = FontWeight.Bold) }
 }
 @Composable fun PillBtn(text: String, enabled: Boolean = true, onClick: () -> Unit) {
-    Text(text, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = if (enabled) Ink else Sub,
-        modifier = Modifier.clip(RoundedCornerShape(999.dp))
-            .background(if (enabled) Color(0xFFF4F8FC) else Color(0x66F4F8FC))
-            .then(if (enabled) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-            .padding(horizontal = 16.dp, vertical = 6.dp))
+    Box(Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(999.dp))
+        .background(if (enabled) Color(0xFFF4F8FC) else Color(0x66F4F8FC))
+        .then(if (enabled) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+        .padding(horizontal = 16.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
+        Text(text, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = if (enabled) Ink else Sub)
+    }
 }
 @Composable fun LinkText(text: String, onClick: () -> Unit) {
     Text(text, fontSize = 13.sp, color = Blue, textDecoration = TextDecoration.Underline,
@@ -442,10 +443,10 @@ fun testGoogle(): String {
             Text("开源项目", fontWeight = FontWeight.Bold, color = Ink)
             Text("DustGo 是开源软件，源代码公开在 GitHub，任何人都可以查看、学习和改进。",
                 fontSize = 12.sp, color = Sub)
-            Row {
-                LinkText("GitHub 源代码") { msg = openUrl(ctx, "https://github.com/15482105zl-wq/DustGo") ?: "" }
-                Spacer(Modifier.width(18.dp))
-                LinkText("开源许可证") { msg = openUrl(ctx, "https://github.com/15482105zl-wq/DustGo/blob/main/LICENSE") ?: "" }
+            Row(Modifier.padding(top = 8.dp)) {
+                PillBtn("GitHub 源代码") { msg = openUrl(ctx, "https://github.com/15482105zl-wq/DustGo") ?: "" }
+                Spacer(Modifier.width(10.dp))
+                PillBtn("开源许可证") { msg = openUrl(ctx, "https://github.com/15482105zl-wq/DustGo/blob/main/LICENSE") ?: "" }
             }
             Text("许可证：Apache License 2.0", fontSize = 12.sp, color = Sub)
         }
@@ -467,7 +468,7 @@ fun testGoogle(): String {
             },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text("源代码在 GitHub 公开，无广告、无内购，本机不收集数据。",
+                    Text("源代码在 GitHub 公开，无广告、无内购，不收集、不上传个人数据。",
                         fontSize = 13.sp, color = Sub)
                     OPEN_APPS.forEach { app ->
                         Spacer(Modifier.height(12.dp))
