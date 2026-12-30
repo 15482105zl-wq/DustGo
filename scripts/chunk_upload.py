@@ -7,8 +7,13 @@ Play services must be a single installable APK per variant - never ship the raw 
 Streaming: never holds the whole APK in memory."""
 import hashlib, json, os, re, sys
 CHUNK = 8 * 1024 * 1024
-ID_RE = re.compile(r'^[a-z0-9][a-z0-9_-]*$')
-VERSION_RE = re.compile(r'^[0-9A-Za-z][0-9A-Za-z._-]*$')
+# Every gate below mirrors the app's isValidPkgEntry (Logic.kt) exactly:
+# an entry this script emits must never be one the app rejects, because a
+# single bad entry invalidates the whole config for every user.
+CONFIG_IDS = {'gsf', 'gms', 'vending', 'gbox', 'gspace'}
+MAX_APK_SIZE = 512 * 1024 * 1024
+# isConfigVersion: digits with up to 5 dotted groups, optional -<digits>, <=32 chars.
+VERSION_RE = re.compile(r'^\d+(\.\d+){0,5}(-\d+)?$')
 PART_RE = re.compile(r'^part[0-9]{3}$')
 
 def fail(msg):
@@ -20,19 +25,29 @@ def main(argv):
         print(__doc__.splitlines()[1], file=sys.stderr)
         return 2
     pid, version, apk = argv[1], argv[2], argv[3]
-    if not ID_RE.match(pid):
-        return fail(f'invalid id {pid!r}: lowercase letters, digits, "-" and "_" only')
-    if not VERSION_RE.match(version) or '..' in version:
-        return fail(f'invalid version {version!r}: no path separators or ".." allowed')
+    if pid not in CONFIG_IDS:
+        return fail(f'invalid id {pid!r}: app only accepts {sorted(CONFIG_IDS)}; '
+                    'any other id invalidates the whole config')
+    if len(version) > 32 or not VERSION_RE.match(version):
+        return fail(f'invalid version {version!r}: app gate is digits with up to 5 '
+                    'dotted groups and optional -<digits>, max 32 chars '
+                    '(no letters); a letter version invalidates the whole config')
     android = None
     if len(argv) == 5:
         if not argv[4].isdigit() or not 12 <= int(argv[4]) <= 17:
             return fail(f'invalid android_release {argv[4]!r}: expected an integer in 12..17 (app gate; future releases need an app update first)')
         android = int(argv[4])
+    if pid == 'gsf' and android is None:
+        return fail('gsf requires android_release 12..17 (app gate: gsf entry '
+                    'without android invalidates the whole config)')
     if not os.path.isfile(apk):
         return fail(f'apk not found or not a regular file: {apk}')
-    if os.path.getsize(apk) == 0:
+    apk_size = os.path.getsize(apk)
+    if apk_size == 0:
         return fail(f'apk is empty: {apk}')
+    if apk_size > MAX_APK_SIZE:
+        return fail(f'apk too large: {apk_size} bytes > app cap {MAX_APK_SIZE} '
+                    '(512MiB); an oversize entry invalidates the whole config')
 
     dirname = f'{pid}-{version}' + (f'-a{android}' if android else '')
     out_root = os.path.realpath('packages-out')
@@ -76,6 +91,8 @@ def main(argv):
             idx += 1
     if not chunks or total == 0:
         return fail(f'no data read from apk: {apk}')
+    if total != apk_size or total > MAX_APK_SIZE or len(chunks) > 256:
+        return fail(f'entry would fail the app gate: size {total}, chunks {len(chunks)}')
     on_disk = sorted(n for n in os.listdir(outdir) if PART_RE.match(n))
     if on_disk != [f'part{i:03d}' for i in range(len(chunks))]:
         return fail(f'chunk files on disk {on_disk} do not match the {len(chunks)} chunks written')

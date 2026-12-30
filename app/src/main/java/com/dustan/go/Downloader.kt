@@ -282,10 +282,36 @@ suspend fun downloadPackage(
                 (it.name == entry.id || it.name.startsWith(entry.id + "-"))
         }?.forEach { checkActive(); safeDeleteRecursively(it, pkgsRoot) }
 
+        // A finished assembled APK (or a complete assemble-tmp from a crash
+        // before rename) that verifies is reused outright — never charged
+        // again in the space check below.
+        val apkFile = File(dir, "${entry.id}.apk")
+        val apkTmpFile = File(dir, "${entry.id}.apk.tmp")
+        if (apkFile.exists() && apkFile.length() == entry.size &&
+            sha256Hex(apkFile, checkActive).equals(entry.sha256, true))
+            return@withContext DlResult.Ready(apkFile)
+        if (apkTmpFile.exists() && apkTmpFile.length() == entry.size &&
+            sha256Hex(apkTmpFile, checkActive).equals(entry.sha256, true)) {
+            renameChecked(apkTmpFile, apkFile, entry.size, entry.sha256, checkActive)
+            return@withContext DlResult.Ready(apkFile)
+        }
         // Validate held chunks first; only valid ones count toward space and progress.
         val valid = entry.chunks.mapIndexed { i, meta ->
             checkActive(); chunkValid(File(dir, "part$i"), meta, checkActive) }
         val validBytes = entry.chunks.withIndex().filter { valid[it.index] }.sumOf { it.value.size }
+        // Drop every stale byte that will be truncated/deleted anyway BEFORE
+        // measuring free space: a leftover assemble-tmp (up to a full APK),
+        // a bad assembled APK, invalid chunks and chunk tmps were counted
+        // twice — once held on disk shrinking free space, once in the need
+        // below — falsely reporting 空间不够 on low-storage phones and
+        // wedging the download forever. None of these are resumable.
+        checkActive()
+        if (apkTmpFile.exists()) apkTmpFile.delete()
+        if (apkFile.exists()) apkFile.delete()
+        entry.chunks.indices.forEach { i ->
+            if (!valid[i]) File(dir, "part$i").delete()
+            File(dir, "part$i.tmp").delete()
+        }
         val free = StatFs(cacheRoot.absolutePath).availableBytes
         val short = spaceShortfall(entry, validBytes, free)
         if (short > 0) return@withContext DlResult.Failed(
@@ -329,6 +355,13 @@ suspend fun downloadPackage(
                         onProgress(doneBytes.toFloat() / entry.size.coerceAtLeast(1),
                             "正在下载第 ${i + 1}/${entry.chunks.size} 块…")
                         val tmp = File(dir, "part$i.tmp")
+                        // Re-download after a bad/short chunk: the reservation
+                        // shrank as those bytes landed, so grow it back to
+                        // the full remaining need BEFORE writing (deleting
+                        // the stale tmp first returns its bytes to free
+                        // space) — never write unaccounted bytes.
+                        if (tmp.exists()) tmp.delete()
+                        updateReservation((entry.size - doneBytes).coerceAtLeast(0) + entry.size)
                         val c = openConn(url, tracker)
                         try {
                             val code = c.responseCode
@@ -536,7 +569,12 @@ suspend fun downloadSingle(
         val remaining = if (expectedSize > 0) (expectedSize - heldBytes).coerceAtLeast(0) else 0L
         if (expectedSize > 0 && free < remaining) return@withContext DlResult.Failed(
             "手机存储空间不够，还差约 ${(remaining - free) / (1024 * 1024) + 1} MB，请清理后再下载。")
-        reservation = downloadStorage.tryAcquire(remaining, free)
+        // Cap is the full file: a 416 / range-mismatch / hash-mismatch restart
+        // deletes the held partial and re-downloads from zero, so the
+        // reservation must be able to grow back to expectedSize (re-checked
+        // against fresh free space at that point), not stay capped at the
+        // initial remainder and under-count the rewrite.
+        reservation = downloadStorage.tryAcquire(remaining, free, cap = expectedSize)
             ?: return@withContext DlResult.Failed(
                 "手机存储空间不够（其他下载正在占用），请等其他下载完成或清理后再下载。")
 
@@ -621,7 +659,19 @@ suspend fun downloadSingle(
                                 restartedUrls += url; throw RestartDownloadException()
                             }
                             val append = resumeFrom > 0 && code == 206
-                            if (!append) resumeFrom = 0
+                            if (!append) {
+                                resumeFrom = 0
+                                // Full (re)write: drop any held partial first so
+                                // its bytes return to free space, then grow the
+                                // reservation to the whole file BEFORE writing —
+                                // a restart must never write unaccounted bytes
+                                // another download already reserved against.
+                                if (tmp.exists()) tmp.delete()
+                                if (reservation?.update(expectedSize) {
+                                        StatFs(parent.absolutePath).availableBytes } == false)
+                                    throw DeterministicDlException(
+                                        "手机存储空间不够，请清理后再下载。")
+                            }
                             // Bind the partial to this source before bytes land.
                             writeBinding(tmp, ResumeBinding(url, expectedSize, expectedSha256,
                                 etag, c.getHeaderField("Last-Modified") ?: ""))

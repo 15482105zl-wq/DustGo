@@ -304,19 +304,24 @@ class SerialGate {
 class StorageReservations {
     private val held = mutableMapOf<Reservation, Long>()
 
-    inner class Reservation internal constructor(private val initial: Long) {
+    inner class Reservation internal constructor(
+        private val initial: Long, private val cap: Long = initial) {
         @Volatile var remaining: Long = initial
             private set
         /**
          * Shrink freely; grow only if the whole pool still fits in fresh free
          * space (a restart-from-zero after shrinking must not oversell space
-         * another download took meanwhile). Returns false when growth is
-         * refused; the caller must fail the download, not write anyway.
+         * another download took meanwhile). Growth may exceed [initial] up
+         * to [cap]: a resume that held bytes on disk only reserved the
+         * remainder, but a 416/full restart deletes the partial and must
+         * re-reserve the whole file — capping at the initial remainder
+         * silently under-counted those writes. Returns false when growth
+         * is refused; the caller must fail the download, not write anyway.
          */
         fun update(newRemaining: Long, freeBytes: () -> Long = { Long.MAX_VALUE }): Boolean {
             synchronized(this@StorageReservations) {
                 if (this !in held) return false
-                val target = newRemaining.coerceIn(0, initial)
+                val target = newRemaining.coerceIn(0, cap)
                 if (target > remaining) {
                     val others = held.entries.filter { it.key !== this }.sumOf { it.value }
                     if (target > freeBytes() - others) return false
@@ -330,14 +335,22 @@ class StorageReservations {
         }
     }
 
-    /** Reserve [need] future-write bytes against [freeBytes]; null when it does not fit. */
-    fun tryAcquire(need: Long, freeBytes: Long): Reservation? {
-        if (need <= 0) return Reservation(0).also { synchronized(this) { held[it] = 0 } }
+    /**
+     * Reserve [need] future-write bytes against [freeBytes]; null when it
+     * does not fit. [cap] is the most this reservation may later grow to
+     * (full file size when [need] is only the remainder after a held
+     * partial); growth past [need] is re-checked against fresh free space
+     * in [Reservation.update], never granted up front.
+     */
+    fun tryAcquire(need: Long, freeBytes: Long, cap: Long = need): Reservation? {
+        val capClamped = cap.coerceAtLeast(need.coerceAtLeast(0))
+        if (need <= 0) return Reservation(0, capClamped)
+            .also { synchronized(this) { held[it] = 0 } }
         if (freeBytes < 0 || need > freeBytes) return null
         synchronized(this) {
             val others = held.values.fold(0L) { acc, v -> if (acc > freeBytes) acc else acc + v }
             if (need > freeBytes - others) return null
-            return Reservation(need).also { held[it] = need }
+            return Reservation(need, capClamped).also { held[it] = need }
         }
     }
 

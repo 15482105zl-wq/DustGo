@@ -654,4 +654,46 @@ class LogicTest {
         assertEquals(Status.MISMATCH,
             evaluate("gsf", info("14", certs = listOf("0".repeat(64))), 34, null).first)
     }
+
+    @Test fun review1028Fixes() {
+        // 416/full restart: held partial 80 of 100, only remainder 20 was
+        // reserved; after deleting the partial the reservation must grow
+        // back to the full 100 (cap), re-checked against fresh free space.
+        val pool = StorageReservations()
+        val a = pool.tryAcquire(20, 100, cap = 100)!!
+        assertTrue(a.update(5) { 100L }) // resumed bytes land, reservation shrinks
+        assertTrue(a.update(100) { 100L }) // partial deleted, full re-download
+        assertEquals(100L, pool.totalReserved())
+        // ...but never past the cap, and never overselling a concurrent holder.
+        assertTrue(a.update(10_000) { 100_000L })
+        assertEquals(100L, pool.totalReserved())
+        val b = pool.tryAcquire(50, 150, cap = 50)!!
+        assertTrue(a.update(10) { 150L })
+        assertFalse(a.update(100) { 120L }) // 100 + b's 50 > 120 free: refused
+        assertEquals(60L, pool.totalReserved())
+        b.release()
+        assertTrue(a.update(100) { 120L })
+        a.release()
+        // Fully-held file (need 0) still gets a usable cap for a restart.
+        val c = pool.tryAcquire(0, 0, cap = 100)!!
+        assertTrue(c.update(100) { 100L })
+        c.release()
+        assertEquals(0L, pool.totalReserved())
+        // Default cap stays the initial need (package download behaviour).
+        val d = pool.tryAcquire(30, 100)!!
+        assertTrue(d.update(90) { 100L })
+        assertEquals(30L, pool.totalReserved())
+        d.release()
+        // Assemble-tmp held bytes are not charged twice in the shortfall.
+        val e = PkgEntry("gms", "1", 1000, "a".repeat(64), emptyList(), null)
+        assertEquals(0L, spaceShortfall(e, 1000, 0, assembledHeldBytes = 1000))
+        assertEquals(400L, spaceShortfall(e, 1000, 0, assembledHeldBytes = 600))
+        // Config-version gate the chunk script now mirrors: no letters.
+        assertTrue(isConfigVersion("14-13361510"))
+        assertTrue(isConfigVersion("1.8.5.04"))
+        assertFalse(isConfigVersion("1.0beta"))
+        assertFalse(isConfigVersion("v1.0"))
+        assertFalse(isConfigVersion("1.2.3.4.5.6.7"))
+        assertTrue("gsf" in CONFIG_IDS && "other" !in CONFIG_IDS)
+    }
 }
