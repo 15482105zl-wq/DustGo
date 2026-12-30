@@ -324,16 +324,16 @@ class LogicTest {
             assertTrue(app.downloadUrl.endsWith(".apk"))
             assertTrue(app.sourceUrl.startsWith("https://github.com/15482105zl-wq/"))
             assertFalse(app.desc.contains("2.0.58"))
-            assertFalse(app.desc.contains("1.7.14"))
+            assertFalse(app.desc.contains("1.7.15"))
             assertFalse(app.desc.contains("测试中"))
         }
         assertTrue(OPEN_APPS[0].desc.contains("仅限 arm64 设备"))
         assertTrue(OPEN_APPS[1].desc.contains("运营商静默"))
         assertTrue(OPEN_APPS[1].desc.contains("Dust 岛"))
-        assertTrue(OPEN_APPS[1].downloadUrl.contains("/v1.7.14/"))
-        assertEquals("1.7.14", OPEN_APPS[1].version)
-        assertEquals(5346246L, OPEN_APPS[1].size)
-        assertEquals("86cda527a7fd552f2c89d0307fe48481d1c3a85575e2df1761969092aa9db0bd", OPEN_APPS[1].sha256)
+        assertTrue(OPEN_APPS[1].downloadUrl.contains("/v1.7.15/"))
+        assertEquals("1.7.15", OPEN_APPS[1].version)
+        assertEquals(5347586L, OPEN_APPS[1].size)
+        assertEquals("e8a1862d3af69a333a3c7a3784e65558034a345ad59797ca6151dc40f5489876", OPEN_APPS[1].sha256)
         assertEquals(listOf("com.dustan.dustora", "com.dustan.skipread"), OPEN_APPS.map { it.pkg })
         OPEN_APPS.forEach { assertTrue(it.size > 0) }
         OPEN_APPS.forEach { app ->
@@ -345,6 +345,25 @@ class LogicTest {
             assertFalse(verifyOpenApp(app, "com.example.fake", app.certSha256.toList()))
         }
         assertEquals("arm64-v8a", OPEN_APPS[0].abi)
+    }
+
+    @Test fun cleanupOpenAppCacheNeverDeletesInUseSibling() {
+        val dir = Files.createTempDirectory("openapps").toFile()
+        try {
+            val now = System.currentTimeMillis()
+            val stale = now - 8L * 24 * 3600 * 1000
+            fun mk(name: String, mtime: Long) = java.io.File(dir, name).apply {
+                writeText("x"); setLastModified(mtime) }
+            val keep = mk("dustora.apk", stale)               // own stale finished: expires
+            val siblingTmp = mk("dustskip.apk.tmp", now)      // being written: fresh
+            val siblingReady = mk("dustskip.apk", stale)      // ready to install, protected
+            val stray = mk("oldapp.apk", stale)               // expired, unprotected: dropped
+            cleanupOpenAppCache(dir, keep, setOf("dustskip.apk", "dustskip.apk.tmp"), now)
+            assertFalse(keep.exists())
+            assertTrue(siblingTmp.exists())
+            assertTrue(siblingReady.exists())
+            assertFalse(stray.exists())
+        } finally { dir.deleteRecursively() }
     }
 
     @Test fun contentRangeValidation() {

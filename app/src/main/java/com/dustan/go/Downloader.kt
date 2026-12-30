@@ -344,15 +344,18 @@ fun cleanupInstalledCaches(cacheRoot: File, okIds: Set<String>, busyIds: Set<Str
 }
 
 /**
- * Sibling-app cache stays lean: other apps' finished/partial files are dropped outright
- * (an 86MB finished APK must not sit in cache forever), and even the kept file expires
- * after 7 days so a stale finished package never lingers.
+ * Sibling-app cache cleanup must never delete a file another app is using: a tmp being
+ * written, an APK being verified, or a finished APK waiting to install. Only expired
+ * files (untouched for 7 days) that are not protected are dropped; a file in active use
+ * has a fresh mtime and its owner also passes it in [protectedNames], so concurrent
+ * downloads of sibling apps cannot delete each other's work. The kept app's own stale
+ * finished/partial files expire the same way.
  */
-fun cleanupOpenAppCache(dir: File, keep: File, nowMs: Long = System.currentTimeMillis()) {
+fun cleanupOpenAppCache(dir: File, keep: File, protectedNames: Set<String> = emptySet(),
+                        nowMs: Long = System.currentTimeMillis()) {
     if (!dir.exists()) return
-    val keepTmp = File(dir, keep.name + ".tmp")
     val staleMs = 7L * 24 * 3600 * 1000
-    dir.listFiles()?.filter { it.isFile && it != keep && it != keepTmp }?.forEach { it.delete() }
-    if (keep.exists() && nowMs - keep.lastModified() > staleMs) keep.delete()
-    if (keepTmp.exists() && nowMs - keepTmp.lastModified() > staleMs) keepTmp.delete()
+    dir.listFiles()?.filter { f ->
+        f.isFile && f.name !in protectedNames && nowMs - f.lastModified() > staleMs
+    }?.forEach { it.delete() }
 }

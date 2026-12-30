@@ -178,9 +178,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val installed = runCatching {
             ctx.packageManager.getPackageInfo(app.pkg, 0).versionName }.getOrNull()
         if (installed != null && compareVersion(installed, app.version) >= 0) {
-            // Already current: cached package is dead weight, drop it and its partial.
-            File(File(ctx.cacheDir, "openapps"), app.id + ".apk").delete()
-            File(File(ctx.cacheDir, "openapps"), app.id + ".apk.tmp").delete()
+            // Already current: cached package is dead weight, drop it and its partial,
+            // unless this app is mid-download/verify or holding a ready APK.
+            if (jobs[key]?.isActive != true && downloads[key]?.readyApk == null) {
+                File(File(ctx.cacheDir, "openapps"), app.id + ".apk").delete()
+                File(File(ctx.cacheDir, "openapps"), app.id + ".apk.tmp").delete()
+            }
             downloads[key] = DlState(msg = "已装 ${app.name} $installed，已是最新正式版。", cancelled = true); return
         }
         val guard = dlGuards.getOrPut(key) { GenerationGuard() }
@@ -194,7 +197,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             gate.run {
             try {
                 val dst = File(File(ctx.cacheDir, "openapps"), app.id + ".apk")
-                withContext(Dispatchers.IO) { cleanupOpenAppCache(dst.parentFile!!, dst) }
+                withContext(Dispatchers.IO) {
+                    // Protect every sibling app that is downloading, verifying, or
+                    // holding a finished APK ready to install: cleanup must not
+                    // delete their tmp/apk out from under them.
+                    val protectedNames = OPEN_APPS.filter { other ->
+                        val k = openAppKey(other); val st = downloads[k]
+                        jobs[k]?.isActive == true || st?.busy == true || st?.readyApk != null
+                    }.flatMap { listOf(it.id + ".apk", it.id + ".apk.tmp") }.toSet()
+                    cleanupOpenAppCache(dst.parentFile!!, dst, protectedNames)
+                }
                 var lastF = -1f; var lastMs = 0L
                 val result = downloadSingle(dst, listOf(app.downloadUrl), app.size, app.sha256,
                     label = app.name, tracker = newTracker(key)) { f, m ->
@@ -246,6 +258,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun redownloadOpenApp(app: OpenApp) {
         val key = openAppKey(app)
+        if (jobs[key]?.isActive == true) return // never delete files under a running task
         File(File(ctx.cacheDir, "openapps"), app.id + ".apk").delete()
         File(File(ctx.cacheDir, "openapps"), app.id + ".apk.tmp").delete()
         downloads[key] = DlState()
