@@ -292,6 +292,38 @@ fun retryBackoffMs(round: Int): Long =
     (500L shl (round - 1).coerceIn(0, 4)).coerceAtMost(8_000L)
 
 /**
+ * Rounds a multi-source single-file download may take. A source holding a bound
+ * partial that drops transiently breaks to the next round to resume from itself,
+ * so each source can eat one extra round before the following sources are even
+ * tried: with 6 self-update addresses a fixed cap of 4 starved the tail sources
+ * (never attempted, yet reported failed). Cap is therefore sourceCount + 1
+ * (every source gets its two bound-partial attempts, tail included), min 4.
+ */
+fun maxDownloadRounds(sourceCount: Int): Int = maxOf(4, sourceCount + 1)
+
+/**
+ * Whether a refresh finding [installed] should cancel/clear a sibling download.
+ * While busy with an unresolved target (dynamic latest not yet known) or a
+ * target newer than the installed build, never cancel: installed == pinned
+ * must not kill a download of a newer dynamic release. Only an install at or
+ * above the actual target (ready version, else resolved target, else pinned
+ * when not busy) makes the task obsolete.
+ */
+fun shouldClearOpenAppForInstalled(installed: String?, busy: Boolean,
+                                   readyVersion: String, targetVersion: String,
+                                   pinnedVersion: String): Boolean {
+    if (installed.isNullOrBlank()) return false
+    val target = readyVersion.ifBlank { targetVersion }
+    if (busy && target.isBlank()) return false
+    return compareVersion(installed, target.ifBlank { pinnedVersion }) >= 0
+}
+
+/** Cache file names of a sibling app that cleanup must never delete while in use:
+ *  the APK, its partial tmp, and the resume sidecar binding that tmp. */
+fun openAppCacheNames(id: String): List<String> =
+    listOf("$id.apk", "$id.apk.tmp", "$id.apk.tmp.src")
+
+/**
  * Parse a Retry-After header (delta-seconds or HTTP-date) into a wait in ms,
  * capped at 30s; null when absent/unparseable. [nowMs] is injectable for tests.
  */

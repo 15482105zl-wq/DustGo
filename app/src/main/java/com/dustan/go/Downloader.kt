@@ -96,20 +96,6 @@ private fun readConnText(c: HttpURLConnection, maxBytes: Long): String {
     return c.inputStream.use { readTextLimited(it, maxBytes) }
 }
 
-fun fetchText(urls: List<String>, maxBytes: Long = MAX_TEXT_BYTES): String {
-    var last: Exception? = null
-    for (u in orderUrls(urls, PreferredSource.host)) try {
-        val c = openConn(u)
-        try {
-            if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
-            val text = readConnText(c, maxBytes)
-            PreferredSource.host = hostOf(u)
-            return text
-        } finally { c.disconnect() }
-    } catch (e: Exception) { last = e }
-    throw last ?: IOException("no url")
-}
-
 /**
  * Single-address text fetch for update checks: tight timeouts, and every live connection
  * (including redirect hops) is registered with [tracker] before its blocking read, so the
@@ -130,10 +116,15 @@ fun fetchTextTracked(url: String, tracker: ConnTracker<HttpURLConnection>,
  * Fetch + parse the package config, trying each address in turn. A 200 with
  * garbage/invalid content falls through to the next address instead of sticking.
  */
-fun fetchConfig(urls: List<String>, maxBytes: Long = MAX_TEXT_BYTES): List<PkgEntry> {
+fun fetchConfig(urls: List<String>, maxBytes: Long = MAX_TEXT_BYTES,
+                tracker: ConnTracker<HttpURLConnection>? = null): List<PkgEntry> {
     var last: Exception? = null
     for (u in orderUrls(urls, PreferredSource.host)) try {
-        val c = openConn(u)
+        // Every live connection (redirect hops included) registers with the
+        // tracker before its blocking read, so a total-timeout / exit sweep
+        // disconnects the socket instead of leaving a wandering thread behind.
+        val c = openConn(u, onConn = tracker?.let { t ->
+            { conn: HttpURLConnection -> t.register(conn) } })
         try {
             if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
             val entries = parseConfig(readConnText(c, maxBytes))
@@ -469,7 +460,12 @@ suspend fun downloadSingle(
         val transientFails = mutableMapOf<String, Int>()
         val restartedUrls = mutableSetOf<String>()
         var retryAfterWait = 0L
-        for (round in 1..4) {
+        // Round cap scales with source count: bound-partial resumes break to the
+        // next round, so a fixed cap starved tail sources (see maxDownloadRounds).
+        // The loop only ends early once every source is dead — never with an
+        // untried source left.
+        val maxRounds = maxDownloadRounds(sources.size)
+        for (round in 1..maxRounds) {
             for (url in sources) {
                 if (url in deadUrls) continue
                 currentCoroutineContext().ensureActive()
@@ -596,7 +592,7 @@ suspend fun downloadSingle(
                 if (resumeSameSourceNextRound) break // next round, resume same source
             }
             if (deadUrls.size >= sources.size) break
-            if (round < 4) {
+            if (round < maxRounds) {
                 delay(maxOf(retryBackoffMs(round), retryAfterWait))
                 retryAfterWait = 0
             }
@@ -661,25 +657,29 @@ fun openUrl(ctx: Context, url: String): String? = try {
 /**
  * Delete cache dirs of components already installed OK, plus any pkgs dir
  * untouched for 7 days (expired partials, incl. Huawei entries), never dirs
- * being installed. Each candidate's mtime is re-checked right before
- * deletion, so a dir touched (download restarted) after the listing survives.
+ * being installed. The busy set is re-read fresh ([busyIds] supplier) right
+ * before each delete — a download that started after the listing snapshot
+ * must never have its dir deleted from under it — and each candidate's mtime
+ * is re-checked too, so a dir touched after the listing survives.
  */
-fun cleanupInstalledCaches(cacheRoot: File, okIds: Set<String>, busyIds: Set<String>,
+fun cleanupInstalledCaches(cacheRoot: File, okIds: Set<String>,
+                           busyIds: () -> Set<String>,
                            nowMs: Long = System.currentTimeMillis()) {
     val pkgsRoot = File(cacheRoot, "pkgs"); if (!pkgsRoot.exists()) return
     val rootCanonical = pkgsRoot.canonicalFile
     val staleMs = 7L * 24 * 3600 * 1000
+    fun matches(d: File, ids: Set<String>) =
+        ids.any { id -> d.name == id || d.name.startsWith("$id-") }
     val candidates = pkgsRoot.listFiles()?.filter { d ->
         d.isDirectory && d.canonicalFile.parentFile == rootCanonical &&
-            (okIds.any { id -> d.name == id || d.name.startsWith("$id-") } ||
-                nowMs - d.lastModified() > staleMs) &&
-            busyIds.none { id -> d.name == id || d.name.startsWith("$id-") }
+            (matches(d, okIds) || nowMs - d.lastModified() > staleMs) &&
+            !matches(d, busyIds())
     }?.map { it to it.lastModified() } ?: return
     candidates.forEach { (d, mtime) ->
+        // Fresh busy set per candidate, immediately before deleting.
         if (d.exists() && d.isDirectory && d.lastModified() == mtime &&
-            (okIds.any { id -> d.name == id || d.name.startsWith("$id-") } ||
-                nowMs - d.lastModified() > staleMs) &&
-            busyIds.none { id -> d.name == id || d.name.startsWith("$id-") })
+            (matches(d, okIds) || nowMs - d.lastModified() > staleMs) &&
+            !matches(d, busyIds()))
             d.deleteRecursively()
     }
 }
@@ -687,26 +687,39 @@ fun cleanupInstalledCaches(cacheRoot: File, okIds: Set<String>, busyIds: Set<Str
 /**
  * Sibling-app cache cleanup must never delete a file another app is using: a tmp being
  * written, an APK being verified, or a finished APK waiting to install. [keep] (and its
- * tmp/sidecar) is always kept, as is anything in [protectedNames]; only expired files
- * (untouched for 7 days) outside that set are dropped, and each candidate's mtime is
- * re-checked right before deletion so a file touched after the listing survives.
+ * tmp/sidecar) is always kept, as is anything in the protected set — which is re-read
+ * fresh ([protectedNames] supplier) right before each delete, so a download that
+ * started after the listing snapshot is protected too. A resume sidecar (.tmp.src) is
+ * never deleted while its tmp still exists fresh or protected: dropping the binding
+ * would silently kill resumability of a live partial. Only expired files (untouched
+ * for 7 days) outside that set are dropped, and each candidate's mtime is re-checked
+ * right before deletion so a file touched after the listing survives.
  */
-fun cleanupOpenAppCache(dir: File, keep: File, protectedNames: Set<String> = emptySet(),
+fun cleanupOpenAppCache(dir: File, keep: File?,
+                        protectedNames: () -> Set<String> = { emptySet() },
                         nowMs: Long = System.currentTimeMillis()) {
     if (!dir.exists()) return
     val staleMs = 7L * 24 * 3600 * 1000
-    val keepNames = setOf(keep.name, keep.name + ".tmp", keep.name + ".tmp.src")
-    val keepCanonical = runCatching { keep.canonicalFile }.getOrNull()
-    val candidates = dir.listFiles()?.filter { f ->
-        f.isFile && f.name !in protectedNames && f.name !in keepNames &&
-            (keepCanonical == null || runCatching { f.canonicalFile }.getOrNull() != keepCanonical) &&
+    val keepNames = if (keep == null) emptySet()
+        else setOf(keep.name, keep.name + ".tmp", keep.name + ".tmp.src")
+    val keepCanonical = keep?.let { runCatching { it.canonicalFile }.getOrNull() }
+    fun sidecarBound(f: File, protected: Set<String>): Boolean {
+        if (!f.name.endsWith(".tmp.src")) return false
+        val tmp = File(dir, f.name.removeSuffix(".src"))
+        return tmp.exists() && (tmp.name in protected || tmp.name in keepNames ||
+            nowMs - tmp.lastModified() <= staleMs)
+    }
+    fun deletable(f: File, protected: Set<String>): Boolean =
+        f.isFile && f.name !in protected && f.name !in keepNames &&
+            !sidecarBound(f, protected) &&
+            (keepCanonical == null ||
+                runCatching { f.canonicalFile }.getOrNull() != keepCanonical) &&
             nowMs - f.lastModified() > staleMs
-    }?.map { it to it.lastModified() } ?: return
+    val candidates = dir.listFiles()?.filter { deletable(it, protectedNames()) }
+        ?.map { it to it.lastModified() } ?: return
     candidates.forEach { (f, mtime) ->
-        // Re-check right before deleting: still there, untouched since listing, still stale.
-        if (f.exists() && f.isFile && f.lastModified() == mtime &&
-            f.name !in protectedNames && f.name !in keepNames &&
-            nowMs - f.lastModified() > staleMs)
+        // Fresh protected set per candidate, immediately before deleting.
+        if (f.exists() && f.lastModified() == mtime && deletable(f, protectedNames()))
             f.delete()
     }
 }

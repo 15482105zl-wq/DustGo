@@ -358,7 +358,7 @@ class LogicTest {
             val siblingTmp = mk("dustskip.apk.tmp", now)      // being written: fresh
             val siblingReady = mk("dustskip.apk", stale)      // ready to install, protected
             val stray = mk("oldapp.apk", stale)               // expired, unprotected: dropped
-            cleanupOpenAppCache(dir, keep, setOf("dustskip.apk", "dustskip.apk.tmp"), now)
+            cleanupOpenAppCache(dir, keep, { setOf("dustskip.apk", "dustskip.apk.tmp") }, now)
             assertTrue(keep.exists())
             assertTrue(siblingTmp.exists())
             assertTrue(siblingReady.exists())
@@ -433,5 +433,62 @@ class LogicTest {
         // traversal id/sha never yields a path segment with separators
         val evil = PkgEntry("../../evil", "1", 1, "../../x", emptyList(), null)
         assertFalse(cacheDirName(evil).contains("/")); assertFalse(cacheDirName(evil).contains(".."))
+    }
+
+    @Test fun downloadRoundsNeverStarveTailSources() {
+        // 6 self-update addresses: bound-partial resumes eat a round per source,
+        // cap must still let every source be tried (was fixed 4, tail starved).
+        assertEquals(7, maxDownloadRounds(6))
+        assertEquals(4, maxDownloadRounds(1))
+        assertEquals(4, maxDownloadRounds(3))
+        assertEquals(5, maxDownloadRounds(4))
+    }
+
+    @Test fun installedPinnedDoesNotKillDynamicDownload() {
+        // Busy, target unresolved: never cancel.
+        assertFalse(shouldClearOpenAppForInstalled("1.7.16", true, "", "", "1.7.16"))
+        // Busy downloading dynamic 1.7.17, installed pinned 1.7.16: keep going.
+        assertFalse(shouldClearOpenAppForInstalled("1.7.16", true, "", "1.7.17", "1.7.16"))
+        // Installed reached the target: obsolete, clear.
+        assertTrue(shouldClearOpenAppForInstalled("1.7.17", true, "", "1.7.17", "1.7.16"))
+        assertTrue(shouldClearOpenAppForInstalled("1.7.17", false, "1.7.17", "", "1.7.16"))
+        assertFalse(shouldClearOpenAppForInstalled(null, true, "", "1.7.17", "1.7.16"))
+        assertEquals(listOf("dustskip.apk", "dustskip.apk.tmp", "dustskip.apk.tmp.src"),
+            openAppCacheNames("dustskip"))
+    }
+
+    @Test fun cleanupRechecksFreshProtectedAndKeepsSidecar() {
+        val dir = Files.createTempDirectory("openapps2").toFile()
+        try {
+            val now = System.currentTimeMillis()
+            val stale = now - 8L * 24 * 3600 * 1000
+            fun mk(name: String, mtime: Long) = java.io.File(dir, name).apply {
+                writeText("x"); setLastModified(mtime) }
+            // Sidecar stale but its tmp is fresh (live partial): binding must survive.
+            val sidecar = mk("dustskip.apk.tmp.src", stale)
+            val tmp = mk("dustskip.apk.tmp", now)
+            // Becomes protected only after listing (fresh supplier): must survive.
+            val late = mk("dustora.apk", stale)
+            val stray = mk("oldapp.apk", stale)
+            var calls = 0
+            cleanupOpenAppCache(dir, null, {
+                calls++; if (calls <= 1) emptySet() else setOf("dustora.apk")
+            }, now)
+            assertTrue(sidecar.exists()); assertTrue(tmp.exists())
+            assertTrue(late.exists()); assertFalse(stray.exists())
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun fetchConfigWithClosedTrackerFailsFast() {
+        // Tracker closed (timeout/exit sweep): fetch must abandon before any
+        // blocking socket read instead of wandering on.
+        val tracker = ConnTracker<java.net.HttpURLConnection> { it.disconnect() }
+        tracker.closeAndDisconnectAll()
+        try {
+            fetchConfig(listOf("https://cdn.jsdelivr.net/gh/x/y.json"), tracker = tracker)
+            fail("closed tracker must abandon fetchConfig")
+        } catch (e: java.io.IOException) {
+            assertTrue(e.message!!.contains("abandoned"))
+        }
     }
 }

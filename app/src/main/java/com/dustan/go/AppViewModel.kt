@@ -32,7 +32,11 @@ object Foreground { @Volatile var isForeground = false }
 data class DlState(val busy: Boolean = false, val fraction: Float = 0f, val msg: String = "",
                    val readyApk: String? = null, val installOpened: Boolean = false,
                    val cancelled: Boolean = false, val readySha256: String = "",
-                   val readyVersion: String = "")
+                   val readyVersion: String = "",
+                   // Version a busy download is actually fetching (dynamic latest
+                   // once resolved); blank while still resolving = unknown, so a
+                   // refresh finding the pinned build installed must not cancel it.
+                   val targetVersion: String = "")
 
 enum class ConfigState { LOADING, OK, FAILED }
 
@@ -62,6 +66,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var configState by mutableStateOf(ConfigState.LOADING); private set
     private var configJob: Job? = null
     private var configGen = 0
+    private var configTracker: ConnTracker<HttpURLConnection>? = null
     val downloads = mutableStateMapOf<String, DlState>()
     private val stateLock = Any()
     private val jobs = mutableMapOf<String, Job>()
@@ -135,6 +140,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var updateReadyVersion = ""
     private var updateJob: Job? = null
     private var checkJob: Job? = null
+    private var checkGen = 0 // invalidates a check superseded by download/install
     private val updateGuard = GenerationGuard()
     private val updateGate = SerialGate() // self-update has its own lock
     private var autoCheckedThisLaunch = false
@@ -161,6 +167,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         configGen++; updateGuard.next()
         synchronized(stateLock) { dlGuards.values.forEach { it.next() } }
         configJob?.cancel(); checkJob?.cancel(); updateJob?.cancel()
+        // Config fetch runs detached on blocking sockets: cancel alone cannot
+        // stop it, disconnect its tracker so no wandering thread outlives us.
+        val cfgTracker = configTracker; configTracker = null
+        if (cfgTracker != null) Thread { cfgTracker.closeAndDisconnectAll() }.start()
         val allJobs: List<Job>
         val allTrackers: List<ConnTracker<HttpURLConnection>>
         synchronized(stateLock) {
@@ -177,21 +187,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (configJob?.isActive == true) return
         configState = ConfigState.LOADING
         val gen = ++configGen
+        // Fresh tracker per attempt; every config socket registers with it, so
+        // the total timeout and onCleared can disconnect them for real.
+        val tracker = ConnTracker<HttpURLConnection> { it.disconnect() }
+        configTracker = tracker
         configJob = viewModelScope.launch {
             // Total cap: a slow-drip source must not leave the list LOADING forever.
-            // fetchConfig blocks on sockets and ignores cancellation, so it runs detached;
-            // on timeout the UI fails over to FAILED/retry while the thread dies on its
-            // own socket timeouts, and the generation guard drops its late result.
+            // fetchConfig blocks on sockets and ignores cancellation, so it runs
+            // detached; on timeout the tracker disconnects its sockets (the thread
+            // dies at once, not on its own socket timeouts), the UI fails over to
+            // FAILED/retry, and the generation guard drops any late result.
             val deferred = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-                .async { runCatchingNC { fetchConfig(CONFIG_URLS) } }
+                .async { runCatchingNC { fetchConfig(CONFIG_URLS, tracker = tracker) } }
             val r = withTimeoutOrNull(30_000) { deferred.await() }
             if (gen != configGen) return@launch
             when {
-                r == null -> { deferred.cancel(); configState = ConfigState.FAILED }
+                r == null -> {
+                    deferred.cancel()
+                    Thread { tracker.closeAndDisconnectAll() }.start()
+                    configState = ConfigState.FAILED
+                }
                 r.isSuccess -> { entries = r.getOrThrow(); configState = ConfigState.OK }
                 else -> configState = ConfigState.FAILED
             }
-        }.also { job -> job.invokeOnCompletion { if (configJob === job) configJob = null } }
+        }.also { job -> job.invokeOnCompletion {
+            if (configJob === job) configJob = null
+            // Every exit (timeout / success / failure / onCleared cancel) closes
+            // the tracker: no config socket outlives this load attempt.
+            Thread { tracker.closeAndDisconnectAll() }.start()
+        } }
     }
 
     /** Installed version via PackageManager; always call on IO. */
@@ -362,7 +386,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         OPEN_APPS.filter { other ->
             val k = openAppKey(other); val st = downloads[k]
             jobs[k]?.isActive == true || st?.busy == true || st?.readyApk != null
-        }.flatMap { listOf(it.id + ".apk", it.id + ".apk.tmp") }.toSet()
+        }.flatMap { openAppCacheNames(it.id) }.toSet()
     }
 
     /**
@@ -371,13 +395,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * have its file deleted from under it.
      */
     private fun cleanupOpenAppCacheRechecked(dir: File) {
-        if (!dir.exists()) return
-        val staleMs = 7L * 24 * 3600 * 1000
-        val now = System.currentTimeMillis()
-        dir.listFiles()?.forEach { f ->
-            if (f.isFile && now - f.lastModified() > staleMs &&
-                f.name !in protectedOpenAppNames()) f.delete()
-        }
+        // Protected set re-read fresh before every delete (supplier), sidecars
+        // of live partials kept: see cleanupOpenAppCache.
+        cleanupOpenAppCache(dir, keep = null, protectedNames = { protectedOpenAppNames() })
     }
 
     /** Clear a sibling app's ready/busy state once it is installed at/above the ready version. */
@@ -386,7 +406,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val key = openAppKey(app)
         val st = dlOf(key) ?: return
         if (!st.busy && st.readyApk == null && !st.installOpened) return
-        if (compareVersion(installed, st.readyVersion.ifBlank { app.version }) < 0) return
+        // Installed == pinned must not cancel a busy download of a newer
+        // dynamic release (target unknown while resolving, or above installed).
+        if (!shouldClearOpenAppForInstalled(installed, st.busy, st.readyVersion,
+                st.targetVersion, app.version)) return
         dlGuards[key]?.next()
         disconnectTracker(key)
         jobOf(key)?.cancel()
@@ -422,6 +445,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     "未能确认最新正式版，按已知正式版处理。" else ""
                 val resolvedApp = resolved ?: app
                 if (!guard.isCurrent(gen)) return@run
+                // Target known now: refresh may only cancel if installed >= it.
+                setDl(key, DlState(busy = true, msg = fallbackNote + "准备下载…",
+                    targetVersion = resolvedApp.version))
                 val installed = withContext(Dispatchers.IO) { installedVersion(resolvedApp.pkg) }
                 if (installed != null && compareVersion(installed, resolvedApp.version) >= 0) {
                     if (dlOf(key)?.readyApk == null) withContext(Dispatchers.IO) {
@@ -443,7 +469,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     lastF = f; lastMs = now
                     withContext(Dispatchers.Main) {
                         if (guard.isCurrent(gen))
-                            setDl(key, DlState(busy = true, fraction = f, msg = fallbackNote + m))
+                            setDl(key, DlState(busy = true, fraction = f, msg = fallbackNote + m,
+                                targetVersion = resolvedApp.version))
                     }
                 }
                 if (!guard.isCurrent(gen)) return@run
@@ -472,13 +499,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                     msg = fallbackNote + (err ?: "已打开系统安装，装完回来即可。"),
                                     readyApk = if (err != null) result.apk.absolutePath else null,
                                     installOpened = err == null, readySha256 = resolvedApp.sha256,
-                                    readyVersion = resolvedApp.version))
+                                    readyVersion = resolvedApp.version,
+                                    targetVersion = resolvedApp.version))
                             }
                             else -> setDl(key, DlState(
                                 msg = fallbackNote + "下载完成，点「继续安装」。",
                                 readyApk = result.apk.absolutePath,
                                 readySha256 = resolvedApp.sha256,
-                                readyVersion = resolvedApp.version))
+                                readyVersion = resolvedApp.version,
+                                targetVersion = resolvedApp.version))
                         }
                     }
                 }
@@ -524,16 +553,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * Huawei helper packages already installed OK, stale self-update APKs (any version
      * other than the ready/current target, never while downloading), stale sibling files.
      */
-    fun cleanupStaleCaches(okIds: Set<String>, busySnapshot: Set<String>) {
-        cleanupInstalledCaches(ctx.cacheDir, okIds, busySnapshot)
+    fun cleanupStaleCaches(okIds: Set<String>) {
+        // Busy/protected sets are re-read fresh before every single delete:
+        // a download that started after the caller's snapshot is never deleted
+        // from under itself, sidecars included.
+        cleanupInstalledCaches(ctx.cacheDir, okIds, busyIds = { busyIds() })
         val updates = File(ctx.cacheDir, "updates")
-        if (updates.exists() && !updateDownloading && !updateInstalling) {
-            val keepVersions = setOfNotNull(updateReadyVersion.takeIf { it.isNotEmpty() },
-                updateInfo?.version)
+        if (updates.exists()) {
             updates.listFiles()?.forEach { f ->
-                val v = f.name.removePrefix("DustGo-").removeSuffix(".tmp")
-                    .removeSuffix(".apk")
-                if (f.isFile && f.name.startsWith("DustGo-") && v !in keepVersions) f.delete()
+                if (!f.isFile || !f.name.startsWith("DustGo-")) return@forEach
+                // Re-check live state per file, not once for the whole sweep.
+                if (updateDownloading || updateInstalling) return@forEach
+                val keepVersions = setOfNotNull(
+                    updateReadyVersion.takeIf { it.isNotEmpty() }, updateInfo?.version)
+                val v = f.name.removePrefix("DustGo-").removeSuffix(".src")
+                    .removeSuffix(".tmp").removeSuffix(".apk")
+                if (v in keepVersions) return@forEach
+                // A sidecar bound to a still-present tmp is never dropped alone.
+                if (f.name.endsWith(".tmp.src") &&
+                    File(updates, f.name.removeSuffix(".src")).exists()) return@forEach
+                f.delete()
             }
         }
         cleanupOpenAppCacheRechecked(File(ctx.cacheDir, "openapps"))
@@ -616,21 +655,37 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Check / download / install-verify are mutually exclusive: starting a
+     * download or an install cancels any in-flight check and invalidates its
+     * result, so a late check can never change the target mid-download or let
+     * an old ready package pop the installer after a newer version was found.
+     * fetchLatest disconnects its sockets on cancellation.
+     */
+    private fun cancelCheckForUpdateAction() {
+        checkGen++
+        checkJob?.cancel(); checkJob = null
+        updateChecking = false
+    }
+
     /** Check only — never starts a download. Always refreshes, even if a version is known. */
     fun checkUpdate(auto: Boolean = false) {
         if (updateChecking || updateDownloading || updateInstalling) return
         updateChecking = true; if (!auto) updateMsg = "正在检查更新…"
+        val gen = ++checkGen
         checkJob = viewModelScope.launch {
             try {
                 val info = fetchLatest()
+                if (gen != checkGen) return@launch // superseded: drop the result
                 updateChecking = false
+                if (updateDownloading || updateInstalling) return@launch
                 if (info == null) {
                     if (!auto) updateMsg = "检查更新失败，请检查网络后重试。"
                     return@launch
                 }
                 applyLatest(info, auto)
             } catch (e: CancellationException) {
-                updateChecking = false; throw e
+                if (gen == checkGen) updateChecking = false; throw e
             }
         }.also { job -> job.invokeOnCompletion { if (checkJob === job) checkJob = null } }
     }
@@ -645,6 +700,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun startSelfUpdate() {
         val info = updateInfo ?: return
         if (updateDownloading || updateInstalling) return
+        cancelCheckForUpdateAction() // no check may run beside the download
         val gen = updateGuard.next()
         val old = updateJob
         // Old ready must not cross with the new download: clear it before starting so
@@ -701,6 +757,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         if (arch == null || !verifySelfUpdate(arch.first, arch.second, own)) {
                             withContext(Dispatchers.IO) { result.apk.delete() }
                             updateMsg = "新版安装包包名或签名对不上，已拒绝安装，请稍后重试。"
+                        } else if (updateInfo?.version != cur.version) {
+                            // Target moved on while downloading: never pop the
+                            // installer for a superseded package.
+                            updateMsg = "已发现更新的版本，请重新点「立即更新」。"
+                            updateReadyApk = null; updateReadySha256 = ""
+                            updateReadyVersion = ""
                         } else if (Foreground.isForeground) {
                             val err = openInstaller(ctx, result.apk)
                             updateMsg = err ?: "已打开系统安装，装完即是新版。"
@@ -746,6 +808,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun installUpdateReady() {
         val path = updateReadyApk ?: return
         if (updateDownloading || updateInstalling) return
+        cancelCheckForUpdateAction() // no check may run beside the verify
         // Ready package must match the current target version; anything else is stale.
         val target = updateInfo?.version
         if (target == null || updateReadyVersion != target ||
@@ -776,6 +839,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     withContext(Dispatchers.IO) { File(path).delete() }
                     clearUpdateReady()
                     updateMsg = "新版安装包校验没通过或文件已不在了，请重新下载。"; return@launch
+                }
+                if (updateInfo?.version != updateReadyVersion) {
+                    clearUpdateReady()
+                    updateMsg = "新版安装包已过期，请重新检查更新后下载。"; return@launch
                 }
                 val err = openInstaller(ctx, File(path))
                 updateMsg = err ?: "已打开系统安装，装完即是新版。"

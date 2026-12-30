@@ -122,8 +122,9 @@ fun isHuaweiDevice(): Boolean {
     LaunchedEffect(results) {
         val okIds = results.filter { it.second.first == Status.OK }.map { it.first.id }.toSet()
         vm.onComponentsInstalledOk(okIds) // 已装好 clears ready/busy before any cleanup
-        val busy = vm.busyIds() // main-thread snapshot, taken before hopping to IO
-        withContext(Dispatchers.IO) { vm.cleanupStaleCaches(okIds, busy) }
+        // Cleanup re-reads the busy/protected sets fresh before every delete,
+        // so no stale snapshot is handed over here.
+        withContext(Dispatchers.IO) { vm.cleanupStaleCaches(okIds) }
     }
     Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFFDFE8F2), Color(0xFFC3D2E4), Color(0xFFAEBFD6))))) {
         Column(Modifier.fillMaxSize().padding(16.dp)) {
@@ -326,7 +327,10 @@ fun sizeText(bytes: Long): String = when {
         }
     }
     if (msg.isNotEmpty()) Card { Text(msg, fontSize = 13.sp, color = Red) }
-    Box(Modifier.heightIn(min = 44.dp).clickable(role = Role.Button) {
+    // Huawei: the netdisk three-piece entry is blocked too — guiding a Huawei
+    // user to netdisk-install the three-piece set is the same dead end the
+    // blocked cards avoid. Only the GBox scheme entry below remains.
+    if (!huawei) Box(Modifier.heightIn(min = 44.dp).clickable(role = Role.Button) {
             msg = openUrl(ctx, "https://wwwa.qyshare.com/s/c1rwbr") ?: "" }
         .padding(vertical = 4.dp), contentAlignment = Alignment.CenterStart) {
         Text(buildAnnotatedString {
