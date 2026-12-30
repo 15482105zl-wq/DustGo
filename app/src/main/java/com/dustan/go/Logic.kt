@@ -28,8 +28,8 @@ data class OpenApp(val id: String, val name: String, val pkg: String, val desc: 
 /** Sibling open-source apps shown in About. Download runs in-app (progress + installer); the latest formal release is resolved dynamically at download time, these pinned values are only the offline fallback. Copy never pins a version number. */
 val OPEN_APPS = listOf(
     OpenApp(
-        "dustora", "DustOra 输入法", "com.dustan.dustora",
-        "开源语音输入法。按住说话转文字，本地模型识别，不联网也能用；智能整理标点，支持纠错学习。正式版，包名 com.dustan.dustora，最低安卓 9，仅限 arm64 设备。源代码公开在 GitHub，开源免费，无广告、无内购。",
+        "dustora", "DustOra", "com.dustan.dustora",
+        "本地语音输入法：按住说话转文字，离线识别，语音不出手机；自动加标点、智能整理口语，还有 AI 改写。仅支持 arm64 机型。开源免费",
         "https://github.com/15482105zl-wq/DustOra/releases/download/2.0.58/DustOra-2.0.58-arm64-v8a.apk",
         "https://github.com/15482105zl-wq/DustOra", 86849914,
         "e211eba516f2e4768a58848a00bfee9c57b5425b863bec93b3248732ac006af1",
@@ -37,7 +37,7 @@ val OPEN_APPS = listOf(
     ),
     OpenApp(
         "dustskip", "DustSkip", "com.dustan.skipread",
-        "开源工具应用。跳广告、通知朗读、来电免打扰、运营商静默，带 Dust 岛灵动岛效果，通知、来电、听歌、充电在屏幕顶部小岛显示。正式版，源代码公开在 GitHub，开源免费，无广告、无内购。",
+        "四项功能：自动跳广告、通知朗读、来电免打扰、运营商组件静默（支持部分品牌）；外加 Dust 岛，通知、来电、听歌、充电都能上岛显示，岛默认关闭。来电免打扰与运营商静默需要 Shizuku、安卓 13 以上，默认关闭。通知朗读与 DustSpeak 二选一，不要两个同时开。开源免费",
         "https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.16/dustskip-v1.7.16.apk",
         "https://github.com/15482105zl-wq/DustSkip", 5348430,
         "04a0193ad301e42870ad26d58dc864517ecf5b5a05368dac375faaa2c89e2ee6",
@@ -45,7 +45,7 @@ val OPEN_APPS = listOf(
     ),
     OpenApp(
         "dustspeak", "DustSpeak", "com.dustan.speak",
-        "通知朗读应用。来通知就念给你听，只念勾选的应用，开车或忙时不用看手机；最近通知记录只存在本机。与 DustSkip 的通知朗读二选一，不要两个同时开。正式版，源代码公开在 GitHub，开源免费，无广告、无内购。",
+        "通知朗读：来通知就念给你听，只念勾选的应用，开车或忙时不用看手机；最近通知记录只存在本机。与 DustSkip 的通知朗读二选一，不要两个同时开。开源免费",
         "https://github.com/15482105zl-wq/DustSpeak/releases/download/v1.0.18/DustSpeak-1.0.18.apk",
         "https://github.com/15482105zl-wq/DustSpeak", 6681859,
         "05974bc0a522f7c509d50a308d2bb3a9992127e274ca7e4dc324ea0d02ebac0c",

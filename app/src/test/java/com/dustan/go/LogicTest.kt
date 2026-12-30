@@ -328,7 +328,7 @@ class LogicTest {
     }
 
     @Test fun openAppsLatestReleaseAndArm64Note() {
-        assertEquals(listOf("DustOra 输入法", "DustSkip", "DustSpeak"), OPEN_APPS.map { it.name })
+        assertEquals(listOf("DustOra", "DustSkip", "DustSpeak"), OPEN_APPS.map { it.name })
         OPEN_APPS.forEach { app ->
             assertTrue(app.downloadUrl.contains("/releases/download/"))
             assertTrue(app.downloadUrl.endsWith(".apk"))
@@ -338,7 +338,9 @@ class LogicTest {
             assertFalse(app.desc.contains("1.0.18"))
             assertFalse(app.desc.contains("测试中"))
         }
-        assertTrue(OPEN_APPS[0].desc.contains("仅限 arm64 设备"))
+        assertEquals("本地语音输入法：按住说话转文字，离线识别，语音不出手机；自动加标点、智能整理口语，还有 AI 改写。仅支持 arm64 机型。开源免费", OPEN_APPS[0].desc)
+        assertEquals("四项功能：自动跳广告、通知朗读、来电免打扰、运营商组件静默（支持部分品牌）；外加 Dust 岛，通知、来电、听歌、充电都能上岛显示，岛默认关闭。来电免打扰与运营商静默需要 Shizuku、安卓 13 以上，默认关闭。通知朗读与 DustSpeak 二选一，不要两个同时开。开源免费", OPEN_APPS[1].desc)
+        assertEquals("通知朗读：来通知就念给你听，只念勾选的应用，开车或忙时不用看手机；最近通知记录只存在本机。与 DustSkip 的通知朗读二选一，不要两个同时开。开源免费", OPEN_APPS[2].desc)
         assertTrue(OPEN_APPS[1].desc.contains("运营商静默"))
         assertTrue(OPEN_APPS[1].desc.contains("Dust 岛"))
         assertTrue(OPEN_APPS[1].downloadUrl.contains("/v1.7.16/"))
