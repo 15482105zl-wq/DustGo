@@ -445,7 +445,15 @@ fun testGoogle(): String {
     if (showApps) {
         AlertDialog(
             onDismissRequest = { showApps = false; appMsg = "" },
-            title = { Text("我们的开源应用") },
+            title = {
+                Column {
+                    Text("我们的开源应用")
+                    if (appMsg.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(appMsg, fontSize = 13.sp, color = Red)
+                    }
+                }
+            },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     OPEN_APPS.forEachIndexed { i, app ->
@@ -457,10 +465,6 @@ fun testGoogle(): String {
                             Spacer(Modifier.width(10.dp))
                             PillBtn("源代码") { appMsg = openUrl(ctx, app.sourceUrl) ?: "" }
                         }
-                    }
-                    if (appMsg.isNotEmpty()) {
-                        Spacer(Modifier.height(12.dp))
-                        Text(appMsg, fontSize = 13.sp, color = Red)
                     }
                 }
             },

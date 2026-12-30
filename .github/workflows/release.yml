@@ -67,7 +67,7 @@ jobs:
           body: |
             DustGo ${{ github.ref_name }}：谷歌框架助手，最低安卓 12。
 
-            - 关于页「我们的开源应用」弹窗修正：打开失败提示在弹窗内显示，下载改到各应用最新发布页，DustOra 补充仅限 arm64 设备说明
+            - 关于页「我们的开源应用」弹窗修正：打开失败提示固定显示在弹窗标题下，不用下滑就能看见
       - name: Remove temporary keystore
         if: always()
         run: rm -f /tmp/dustgo.jks
