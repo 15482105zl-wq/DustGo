@@ -656,8 +656,8 @@ suspend fun downloadSingle(
 
 data class CertInfo(val pkg: String?, val current: List<String>, val history: List<String>)
 
-private fun certDigest(cert: java.security.cert.Certificate): String =
-    MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+private fun certDigest(cert: android.content.pm.Signature): String =
+    MessageDigest.getInstance("SHA-256").digest(cert.toByteArray())
         .joinToString("") { b -> "%02x".format(b) }
 
 /** Current signers only: pinned gates judge who signed this APK now. */
