@@ -117,10 +117,12 @@ class LogicTest {
         // Rotated forward from us: our current key is in the archive lineage.
         assertTrue(verifySelfUpdate("com.dustan.go", other, own + other, own))
         // Shared ancestor only, or signed with an older key from our history: no.
-        assertFalse(verifySelfUpdate("com.dustan.go", other, ancestor + other, own, ancestor + own))
-        assertFalse(verifySelfUpdate("com.dustan.go", ancestor, ancestor, own, ancestor + own))
+        assertFalse(verifySelfUpdate("com.dustan.go", other, ancestor + other, own))
+        assertFalse(verifySelfUpdate("com.dustan.go", ancestor, ancestor, own))
         assertFalse(verifySelfUpdate("com.dustan.go", other, emptyList(), own))
         assertFalse(verifySelfUpdate("com.evil.go", own, emptyList(), own))
+        // Multi-signer superset [own, evil] never passes.
+        assertFalse(verifySelfUpdate("com.dustan.go", own + other, own + other, own))
     }
     @Test fun releaseParse() {
         val j = """{"tag_name":"v1.0.1","html_url":"https://github.com/15482105zl-wq/DustGo/releases/tag/v1.0.1",
@@ -554,6 +556,38 @@ class LogicTest {
             assertFalse(dir.exists()); assertTrue(victim.exists())
             outside.deleteRecursively()
         } finally { root.deleteRecursively() }
+    }
+
+    @Test fun audit1026Fixes() {
+        assertTrue(canPopInstaller(true, false, false))
+        assertTrue(canPopInstaller(true, true, true))
+        assertFalse(canPopInstaller(true, true, false))
+        assertFalse(canPopInstaller(false, false, true))
+        assertEquals(ChunkFailure.TRANSIENT, chunkFailureKind(-1, 10, false))
+        assertEquals(ChunkFailure.TRANSIENT, chunkFailureKind(5, 10, false))
+        assertEquals(ChunkFailure.DETERMINISTIC, chunkFailureKind(10, 10, false))
+        // Download urls bound to our repos/asset names.
+        OPEN_APPS.forEach { assertTrue(isAllowedDownloadUrl(it.downloadUrl)) }
+        assertTrue(isAllowedDownloadUrl(
+            "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@mirror/dustgo-1.0.26.apk"))
+        assertFalse(isAllowedDownloadUrl(
+            "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@mirror/other.apk"))
+        assertFalse(isAllowedDownloadUrl(
+            "https://github.com/15482105zl-wq/Other/releases/download/v1/x.apk"))
+        assertFalse(isAllowedDownloadUrl(
+            "https://github.com/15482105zl-wq/DustGo/releases/download/v1.0.26/DustGo-v1.0.26.apk?x=1"))
+        // Hash-less non-mirror must not outrank verifiable mirror.
+        val noHash = ReleaseInfo("1.0.9", "", listOf("https://github.com/x"), 10, "")
+        val mirror = ReleaseInfo("1.0.9", "", listOf("https://cdn.example/g"), 10,
+            "a".repeat(64), fromMirror = true)
+        assertEquals("a".repeat(64), pickLatestRelease(listOf(noHash, mirror))!!.apkSha256)
+        // Reservation grow-back refused when pool no longer fits.
+        val pool = StorageReservations()
+        val a = pool.tryAcquire(80, 100)!!
+        assertTrue(a.update(10)); val b = pool.tryAcquire(60, 100)!!
+        assertFalse(a.update(80) { 100L })
+        assertTrue(a.update(30) { 100L })
+        b.release(); assertTrue(a.update(80) { 100L })
     }
 
     @Test fun updatePhasesAreSingleFlight() {

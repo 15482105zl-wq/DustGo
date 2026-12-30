@@ -276,26 +276,29 @@ fun sizeText(bytes: Long): String = when {
     if (st.first == Status.DISABLED)
         Text("已停用不用重新下载，请到手机「设置 → 应用」里找到它并开启。",
             fontSize = 12.sp, color = Sub)
-    if (!installedOk && dl.installOpened)
+    if (!installedOk && !huaweiBlocked && dl.installOpened)
         Text("如果刚才安装没成功（提示签名冲突或版本过低），请先卸载旧版再点下载安装。",
             fontSize = 12.sp, color = Amber)
     // Stale messages disappear once installed OK; busy/ready messages stay relevant.
     // Huawei-blocked cards never show a ready/继续安装 message that contradicts
     // the 华为机型不适用 button state.
-    if (!installedOk && huaweiBlocked && dl.readyApk != null)
+    if (!installedOk && huaweiBlocked && !dl.busy && dl.readyApk != null)
         Text("华为机型不适用，请走下方 GBox 方案，不要直接装。", fontSize = 12.sp, color = Amber)
-    else if (!installedOk && dl.msg.isNotEmpty()) Text(dl.msg, fontSize = 12.sp, color = Sub)
+    else if (!installedOk && dl.msg.isNotEmpty() && !(huaweiBlocked && !dl.busy))
+        Text(dl.msg, fontSize = 12.sp, color = Sub)
     if (!installedOk && dl.busy) {
         Spacer(Modifier.height(8.dp))
         LinearProgressIndicator(progress = { dl.fraction }, modifier = Modifier.fillMaxWidth())
     }
-    if (!installedOk && !huaweiBlocked && vm.configState == ConfigState.FAILED && shouldShowDownload(st.first))
+    if (!installedOk && !huaweiBlocked && !dl.busy && dl.readyApk == null &&
+        vm.configState == ConfigState.FAILED && shouldShowDownload(st.first))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("清单读取失败", fontSize = 13.sp, color = Red)
             Spacer(Modifier.width(10.dp))
             PillBtn("重试") { vm.loadConfig() }
         }
-    if (!installedOk && !huaweiBlocked && vm.configState == ConfigState.LOADING && shouldShowDownload(st.first))
+    if (!installedOk && !huaweiBlocked && !dl.busy && dl.readyApk == null &&
+        vm.configState == ConfigState.LOADING && shouldShowDownload(st.first))
         Text("清单正在读取", fontSize = 13.sp, color = Sub)
 }
 

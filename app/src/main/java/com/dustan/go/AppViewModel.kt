@@ -374,7 +374,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 // Verify finished after the dialog closed / app backgrounded:
                 // never pop a surprise installer, keep ready for 继续安装.
                 val openAppGate = OPEN_APPS.any { openAppKey(it) == id }
-                if (!Foreground.isForeground || (openAppGate && !openAppsDialogOpen)) {
+                if (!canPopInstaller(Foreground.isForeground, openAppGate, openAppsDialogOpen)) {
                     setDl(id, DlState(msg = "下载完成，点「继续安装」。",
                         readyApk = path, readySha256 = st.readySha256,
                         readyVersion = st.readyVersion,
@@ -468,9 +468,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     "未能确认最新正式版，按已知正式版处理。" else ""
                 val resolvedApp = resolved ?: app
                 if (!guard.isCurrent(gen)) return@run
-                // Target known now: refresh may only cancel if installed >= it.
-                setDl(key, DlState(busy = true, msg = fallbackNote + "准备下载…",
-                    targetVersion = resolvedApp.version, note = fallbackNote))
+                // Installed check BEFORE publishing targetVersion: while the
+                // target is still unknown a refresh cannot cancel us and lose
+                // the fallback prompt.
                 val installed = withContext(Dispatchers.IO) { installedVersion(resolvedApp.pkg) }
                 if (installed != null && compareVersion(installed, resolvedApp.version) >= 0) {
                     if (dlOf(key)?.readyApk == null) withContext(Dispatchers.IO) {
@@ -481,6 +481,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         msg = fallbackNote + "已装 ${resolvedApp.name} $installed" + if (fallbackNote.isEmpty()) "，已是最新正式版。" else "。", cancelled = true))
                     return@run
                 }
+                // Target known now: refresh may only cancel if installed >= it.
+                setDl(key, DlState(busy = true, msg = fallbackNote + "准备下载…",
+                    targetVersion = resolvedApp.version, note = fallbackNote))
                 val dst = File(File(ctx.cacheDir, "openapps"), resolvedApp.id + ".apk")
                 withContext(Dispatchers.IO) { cleanupOpenAppCacheRechecked(dst.parentFile!!) }
                 if (!guard.isCurrent(gen)) return@run
@@ -778,7 +781,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         if (!updateGuard.isCurrent(gen)) return@run
                         updateDownloading = false
                         if (arch == null || !verifySelfUpdate(arch.pkg, arch.current,
-                                arch.history, own.current, own.history)) {
+                                arch.history, own.current)) {
                             withContext(Dispatchers.IO) { result.apk.delete() }
                             updateMsg = "新版安装包包名或签名对不上，已拒绝安装，请稍后重试。"
                         } else if (updateInfo?.version != cur.version) {
@@ -854,7 +857,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     else {
                         val arch = archiveCertInfo(ctx, f); val own = ownCertInfo(ctx)
                         arch != null && verifySelfUpdate(arch.pkg, arch.current,
-                            arch.history, own.current, own.history)
+                            arch.history, own.current)
                     }
                 }
                 if (!updateGuard.isCurrent(gen)) return@launch
@@ -868,7 +871,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     clearUpdateReady()
                     updateMsg = "新版安装包已过期，请重新检查更新后下载。"; return@launch
                 }
-                if (!Foreground.isForeground) {
+                if (!canPopInstaller(Foreground.isForeground, false, false)) {
                     updateMsg = "新版下载完成，点「继续安装」。"; return@launch
                 }
                 val err = openInstaller(ctx, File(path))

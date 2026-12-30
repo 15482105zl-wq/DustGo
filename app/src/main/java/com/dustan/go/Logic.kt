@@ -290,12 +290,22 @@ class StorageReservations {
     inner class Reservation internal constructor(private val initial: Long) {
         @Volatile var remaining: Long = initial
             private set
-        fun update(newRemaining: Long) {
+        /**
+         * Shrink freely; grow only if the whole pool still fits in fresh free
+         * space (a restart-from-zero after shrinking must not oversell space
+         * another download took meanwhile). Returns false when growth is
+         * refused; the caller must fail the download, not write anyway.
+         */
+        fun update(newRemaining: Long, freeBytes: () -> Long = { Long.MAX_VALUE }): Boolean {
             synchronized(this@StorageReservations) {
-                // A holder may only shrink: growing past the acquired amount
-                // would oversell space other downloads were promised.
-                if (this in held) {
-                    remaining = newRemaining.coerceIn(0, initial); held[this] = remaining }
+                if (this !in held) return false
+                val target = newRemaining.coerceIn(0, initial)
+                if (target > remaining) {
+                    val others = held.entries.filter { it.key !== this }.sumOf { it.value }
+                    if (target > freeBytes() - others) return false
+                }
+                remaining = target; held[this] = remaining
+                return true
             }
         }
         fun release() {
@@ -605,15 +615,54 @@ fun verifyPackage(id: String, archivePkg: String?, certSha256: List<String>): Bo
  * own history, never passes: an old/compromised key must not install.
  */
 fun verifySelfUpdate(archivePkg: String?, archiveCurrent: List<String>,
-                     archiveHistory: List<String>, ownCurrent: List<String>,
-                     ownHistory: List<String> = emptyList()): Boolean {
+                     archiveHistory: List<String>, ownCurrent: List<String>): Boolean {
     if (archivePkg != "com.dustan.go") return false
     val aCur = archiveCurrent.map { it.lowercase() }.toSet()
     val oCur = ownCurrent.map { it.lowercase() }.toSet()
     if (aCur.isEmpty() || oCur.isEmpty()) return false
-    if (aCur.intersect(oCur).isNotEmpty()) return true
+    // Same signer set exactly: a multi-signer superset [own, evil] never passes.
+    if (aCur == oCur) return true
+    // Forward rotation is a single-signer lineage containing our current key.
+    if (aCur.size != 1) return false
     val aHist = archiveHistory.map { it.lowercase() }.toSet()
     return oCur.all { it in aHist }
+}
+
+/** Installer may pop only in foreground, and for sibling apps only while their dialog is open. */
+fun canPopInstaller(foreground: Boolean, isOpenApp: Boolean, dialogOpen: Boolean): Boolean =
+    foreground && (!isOpenApp || dialogOpen)
+
+/** Chunk failure kind: short/missing is transient, equal-length bad hash kills the address. */
+enum class ChunkFailure { TRANSIENT, DETERMINISTIC }
+fun chunkFailureKind(length: Long, metaSize: Long, hashOk: Boolean): ChunkFailure =
+    if (hashOk || length < metaSize) ChunkFailure.TRANSIENT else ChunkFailure.DETERMINISTIC
+
+/**
+ * Initial download addresses narrowed to our own repos/paths (redirect hops
+ * stay https-only): mirror files bound to a formal version name, release
+ * assets bound per repo, API asset ids for DustGo only. No query/fragment.
+ */
+fun isAllowedDownloadUrl(url: String): Boolean {
+    if (url.length > 1024) return false
+    val uri = try { java.net.URI(url) } catch (e: Exception) { return false }
+    if (uri.scheme != "https" || uri.userInfo != null || uri.query != null ||
+        uri.fragment != null || uri.port != -1 && uri.port != 443) return false
+    val path = uri.path ?: return false
+    if ('%' in path || '\\' in path || path.split('/').any { it == "." || it == ".." }) return false
+    return when (uri.host) {
+        in JSDELIVR_HOSTS -> Regex(
+            "/gh/15482105zl-wq/DustGo@mirror/dustgo-\\d+(\\.\\d+){0,5}\\.apk").matches(path)
+        "raw.githubusercontent.com" -> Regex(
+            "/15482105zl-wq/DustGo/mirror/dustgo-\\d+(\\.\\d+){0,5}\\.apk").matches(path)
+        "github.com" -> Regex(
+            "/15482105zl-wq/(DustGo/releases/download/v\\d+(\\.\\d+){0,5}/DustGo-v\\d+(\\.\\d+){0,5}\\.apk" +
+            "|DustOra/releases/download/\\d+(\\.\\d+){0,5}/DustOra-\\d+(\\.\\d+){0,5}-arm64-v8a\\.apk" +
+            "|DustSkip/releases/download/v\\d+(\\.\\d+){0,5}/dustskip-v\\d+(\\.\\d+){0,5}\\.apk)")
+            .matches(path)
+        "api.github.com" -> Regex(
+            "/repos/15482105zl-wq/DustGo/releases/assets/\\d+").matches(path)
+        else -> false
+    }
 }
 
 /** Sibling-app install gate: package name match and every signer pinned for this app. */
@@ -783,8 +832,9 @@ fun pickLatestRelease(infos: List<ReleaseInfo>): ReleaseInfo? {
     val bestVersion = pool.maxWithOrNull { a, b -> compareVersion(a.version, b.version) }!!.version
     val same = pool.filter { compareVersion(it.version, bestVersion) == 0 }
     val primary = same.sortedWith(
-        compareBy<ReleaseInfo> { it.fromMirror }
-            .thenBy { !isSha256Hex(it.apkSha256) }
+        // A hash-less record must never outrank a verifiable one.
+        compareBy<ReleaseInfo> { !isSha256Hex(it.apkSha256) }
+            .thenBy { it.fromMirror }
             .thenByDescending { it.apkUrls.size }
     ).first()
     // Merge only addresses that claim the primary hash: urls from a record

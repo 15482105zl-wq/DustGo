@@ -41,10 +41,9 @@ val downloadStorage = StorageReservations()
 /** Text responses (config / release JSON) are small; anything bigger is refused, never OOM. */
 const val MAX_TEXT_BYTES: Long = 4L * 1024 * 1024
 
-fun openConn(url: String, accept: String? = null,
+fun openConn(url: String, tracker: ConnTracker<HttpURLConnection>,
+             accept: String? = null,
              connectMs: Int = 15_000, readMs: Int = 30_000,
-             onConn: ((HttpURLConnection) -> Boolean)? = null,
-             onConnDone: ((HttpURLConnection) -> Unit)? = null,
              headers: Map<String, String> = emptyMap()): HttpURLConnection {
     require(url.startsWith("https://")) { "non-https url rejected" }
     // Follow redirects manually (max 5) so a redirect can never downgrade to http:
@@ -61,16 +60,16 @@ fun openConn(url: String, accept: String? = null,
         try {
             // Register before the blocking responseCode read, so a caller sweeping
             // disconnects can always reach this connection (no registration race).
-            if (onConn != null && !onConn(c)) throw IOException("connection abandoned")
+            if (!tracker.register(c)) throw IOException("connection abandoned")
             val code = c.responseCode
             if (!isRedirectCode(code)) return c
             val next = redirectTarget(current, c.getHeaderField("Location"))
-            c.disconnect(); onConnDone?.invoke(c)
+            c.disconnect(); tracker.unregister(c)
             if (next == null) throw IOException("redirect to non-https refused")
             current = next
         } catch (e: Exception) {
             // No exception path may leak a live connection.
-            runCatching { c.disconnect() }; onConnDone?.invoke(c)
+            runCatching { c.disconnect() }; tracker.unregister(c)
             throw e
         }
     }
@@ -106,8 +105,7 @@ private fun readConnText(c: HttpURLConnection, maxBytes: Long): String {
  */
 fun fetchTextTracked(url: String, tracker: ConnTracker<HttpURLConnection>,
                      maxBytes: Long = MAX_TEXT_BYTES): String {
-    val c = openConn(url, connectMs = 8_000, readMs = 8_000, onConn = tracker::register,
-        onConnDone = tracker::unregister)
+    val c = openConn(url, tracker, connectMs = 8_000, readMs = 8_000)
     try {
         if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
         return readConnText(c, maxBytes)
@@ -125,7 +123,7 @@ fun fetchConfig(urls: List<String>, tracker: ConnTracker<HttpURLConnection>,
         // Every live connection (redirect hops included) registers with the
         // tracker before its blocking read, so a total-timeout / exit sweep
         // disconnects the socket instead of leaving a wandering thread behind.
-        val c = openConn(u, onConn = tracker::register, onConnDone = tracker::unregister)
+        val c = openConn(u, tracker)
         try {
             if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
             val entries = parseConfig(readConnText(c, maxBytes))
@@ -149,7 +147,10 @@ private fun fsyncFile(f: File) {
     runCatching { java.io.FileOutputStream(f, true).use { it.fd.sync() } }
     runCatching {
         f.parentFile?.let { dir ->
-            java.io.FileOutputStream(dir, true).use { it.fd.sync() } }
+            val fd = android.system.Os.open(dir.absolutePath,
+                android.system.OsConstants.O_RDONLY, 0)
+            try { android.system.Os.fsync(fd) } finally { android.system.Os.close(fd) }
+        }
     }
 }
 
@@ -164,8 +165,8 @@ private fun renameChecked(tmp: File, dst: File, expectedSize: Long = -1,
     if (expectedSha256.isNotBlank() &&
         !sha256Hex(tmp, checkActive).equals(expectedSha256, true))
         throw IOException("rename failed: hash mismatch")
-    if (dst.exists()) dst.delete()
-    if (tmp.renameTo(dst)) {
+    // POSIX rename overwrites atomically; only delete dst if rename refuses.
+    if (tmp.renameTo(dst) || (dst.exists() && dst.delete() && tmp.renameTo(dst))) {
         if (!dst.exists() || dst.length() != tmpLen) throw IOException("rename failed")
         fsyncFile(dst)
         return
@@ -194,28 +195,6 @@ private class RestartDownloadException : IOException("restart full download")
 sealed class DlResult {
     data class Ready(val apk: File) : DlResult()
     data class Failed(val message: String) : DlResult()
-}
-
-/** Initial download addresses are narrowed to our own repos/paths (redirect hops stay https-only). */
-private fun isAllowedDownloadUrl(url: String): Boolean {
-    if (url.length > 1024) return false
-    val uri = try { java.net.URI(url) } catch (e: Exception) { return false }
-    if (uri.scheme != "https" || uri.userInfo != null || uri.query != null ||
-        uri.fragment != null || uri.port != -1 && uri.port != 443) return false
-    val path = uri.path ?: return false
-    if ('%' in path || '\\' in path || path.split('/').any { it == "." || it == ".." }) return false
-    return when (uri.host) {
-        in JSDELIVR_HOSTS -> path.startsWith("/gh/15482105zl-wq/DustGo@mirror/") &&
-            path.length > "/gh/15482105zl-wq/DustGo@mirror/".length
-        "raw.githubusercontent.com" -> path.startsWith("/15482105zl-wq/DustGo/mirror/") &&
-            path.length > "/15482105zl-wq/DustGo/mirror/".length
-        "github.com" -> Regex(
-            "/15482105zl-wq/(DustGo|DustOra|DustSkip)/releases/download/[^/]+/[^/]+\\.apk")
-            .matches(path)
-        "api.github.com" -> Regex(
-            "/repos/15482105zl-wq/DustGo/releases/assets/\\d+").matches(path)
-        else -> false
-    }
 }
 
 /**
@@ -288,8 +267,7 @@ suspend fun downloadPackage(
                         onProgress(doneBytes.toFloat() / entry.size.coerceAtLeast(1),
                             "正在下载第 ${i + 1}/${entry.chunks.size} 块…")
                         val tmp = File(dir, "part$i.tmp")
-                        val c = openConn(url, onConn = tracker::register,
-                            onConnDone = tracker::unregister)
+                        val c = openConn(url, tracker)
                         try {
                             val code = c.responseCode
                             if (isDeterministicHttp(code)) {
@@ -325,9 +303,11 @@ suspend fun downloadPackage(
                         } finally { c.disconnect(); tracker.unregister(c) }
                         checkActive()
                         if (!chunkValid(tmp, meta, checkActive)) {
-                            if (tmp.exists() && tmp.length() < meta.size) {
-                                // Short read is transient (same口径 as single-file):
-                                // do not kill the address, retry it next round.
+                            if (chunkFailureKind(
+                                    if (tmp.exists()) tmp.length() else -1, meta.size, false)
+                                == ChunkFailure.TRANSIENT) {
+                                // Short/missing read is transient (same口径 as
+                                // single-file): retry, do not kill the address.
                                 tmp.delete()
                                 throw IOException("chunk short read")
                             }
@@ -399,17 +379,20 @@ private fun writeBinding(tmp: File, b: ResumeBinding) {
     // Atomic sidecar: write + fsync a temp file, then rename over the old
     // binding, so a crash never leaves a half-written binding that could
     // splice a partial onto the wrong source.
-    runCatching {
-        val dst = sidecarFile(tmp)
-        val staging = File(dst.parentFile, dst.name + ".staging")
+    val dst = sidecarFile(tmp)
+    val staging = File(dst.parentFile, dst.name + ".staging")
+    try {
         java.io.FileOutputStream(staging).use { out ->
             out.write(("url=${b.url}\nsize=${b.size}\nsha=${b.sha256}\n" +
                 "etag=${b.etag}\nlm=${b.lastModified}\n").toByteArray(Charsets.UTF_8))
             out.fd.sync()
         }
-        if (!staging.renameTo(dst)) {
-            staging.copyTo(dst, overwrite = true); staging.delete(); fsyncFile(dst)
-        }
+        if (!staging.renameTo(dst)) throw IOException("sidecar rename failed")
+        fsyncFile(dst)
+    } catch (e: Exception) {
+        // A stale binding must never mis-bind new bytes: drop it (no resume
+        // is safe, wrong resume is not).
+        runCatching { staging.delete() }; runCatching { dst.delete() }
     }
 }
 
@@ -446,13 +429,13 @@ suspend fun downloadSingle(
 ): DlResult = withContext(Dispatchers.IO) {
     var reservation: StorageReservations.Reservation? = null
     try {
-        val parent = dst.parentFile
-            ?: return@withContext DlResult.Failed("${label}下载失败，请检查网络后重试。")
-        parent.mkdirs()
         // No unknown-size / hash-less downloads: every caller knows both, and
         // fetching up to the cap unverified is never acceptable.
         if (expectedSize !in 1..MAX_APK_SIZE || !isSha256Hex(expectedSha256))
             return@withContext DlResult.Failed("${label}校验信息不对劲，已停止下载，请稍后再试。")
+        val parent = dst.parentFile
+            ?: return@withContext DlResult.Failed("${label}下载失败，请检查网络后重试。")
+        parent.mkdirs()
         val sources = orderUrls(urls, PreferredSource.host)
             .filter { isAllowedDownloadUrl(it) }.distinct()
         if (sources.isEmpty())
@@ -495,6 +478,7 @@ suspend fun downloadSingle(
 
         var lastErr = ""; var lastDeterministic = ""
         val deadUrls = mutableSetOf<String>()
+        val triedUrls = mutableSetOf<String>()
         val transientFails = mutableMapOf<String, Int>()
         val restartedUrls = mutableSetOf<String>()
         var retryAfterWait = 0L
@@ -512,6 +496,7 @@ suspend fun downloadSingle(
             round++
             for (url in sources) {
                 if (url in deadUrls) continue
+                triedUrls += url
                 currentCoroutineContext().ensureActive()
                 var restartFull = false
                 var resumeSameSourceNextRound = false
@@ -533,8 +518,8 @@ suspend fun downloadSingle(
                                 ?: binding?.lastModified?.takeIf { it.isNotBlank() }
                             if (validator != null) headers["If-Range"] = validator
                         }
-                        val c = openConn(url, if (url.contains("api.github.com")) "application/octet-stream" else null,
-                            onConn = tracker::register, onConnDone = tracker::unregister,
+                        val c = openConn(url, tracker,
+                            if (url.contains("api.github.com")) "application/octet-stream" else null,
                             headers = headers)
                         try {
                             val code = c.responseCode
@@ -588,7 +573,12 @@ suspend fun downloadSingle(
                                         throw DeterministicDlException(lastDeterministic) }
                                     out.write(buf, 0, n); currentCoroutineContext().ensureActive()
                                     if (expectedSize > 0) {
-                                        reservation?.update((expectedSize - got).coerceAtLeast(0))
+                                        if (reservation?.update(
+                                                (expectedSize - got).coerceAtLeast(0)) {
+                                                StatFs(parent.absolutePath).availableBytes
+                                            } == false)
+                                            throw DeterministicDlException(
+                                                "手机存储空间不够，请清理后再下载。")
                                         onProgress(got.toFloat() / expectedSize,
                                             "正在下载$label ${got / (1024 * 1024)} / ${expectedSize / (1024 * 1024)} MB")
                                     } else onProgress(0f, "正在下载$label ${got / (1024 * 1024)} MB") }
@@ -634,8 +624,14 @@ suspend fun downloadSingle(
                             val fails = (transientFails[url] ?: 0) + 1
                             transientFails[url] = fails
                             val othersLive = sources.any { it != url && it !in deadUrls }
-                            if (fails < 2 || !othersLive) resumeSameSourceNextRound = true
-                            else deadUrls += url
+                            // Never break to the next round while a live tail
+                            // source is still untried on the last round.
+                            val untriedLive = sources.any {
+                                it !in deadUrls && it !in triedUrls }
+                            if ((fails < 2 || !othersLive) &&
+                                !(round >= roundLimit && untriedLive))
+                                resumeSameSourceNextRound = true
+                            else if (fails >= 2 && othersLive) deadUrls += url
                         }
                     }
                 } while (restartFull)
