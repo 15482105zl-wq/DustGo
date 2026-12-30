@@ -25,7 +25,7 @@ data class OpenApp(val id: String, val name: String, val pkg: String, val desc: 
                    val sha256: String, val certSha256: Set<String>, val version: String,
                    val abi: String? = null)
 
-/** Sibling open-source apps shown in About. Download runs in-app (progress + installer) from the direct APK link of the current formal release (boss order); copy never pins a version number. */
+/** Sibling open-source apps shown in About. Download runs in-app (progress + installer); the latest formal release is resolved dynamically at download time, these pinned values are only the offline fallback. Copy never pins a version number. */
 val OPEN_APPS = listOf(
     OpenApp(
         "dustora", "DustOra 输入法", "com.dustan.dustora",
@@ -38,12 +38,45 @@ val OPEN_APPS = listOf(
     OpenApp(
         "dustskip", "DustSkip", "com.dustan.skipread",
         "开源工具应用。跳广告、通知朗读、来电免打扰、运营商静默，带 Dust 岛灵动岛效果，通知、来电、听歌、充电在屏幕顶部小岛显示。正式版，源代码公开在 GitHub，开源免费，无广告、无内购。",
-        "https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.15/dustskip-v1.7.15.apk",
-        "https://github.com/15482105zl-wq/DustSkip", 5347586,
-        "e8a1862d3af69a333a3c7a3784e65558034a345ad59797ca6151dc40f5489876",
-        setOf("a33024ce21dbac49fc7c23da9f1c7d1fbde188770b3bf24be6311c056fc6770e"), "1.7.15",
+        "https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.16/dustskip-v1.7.16.apk",
+        "https://github.com/15482105zl-wq/DustSkip", 5348430,
+        "04a0193ad301e42870ad26d58dc864517ecf5b5a05368dac375faaa2c89e2ee6",
+        setOf("a33024ce21dbac49fc7c23da9f1c7d1fbde188770b3bf24be6311c056fc6770e"), "1.7.16",
     ),
 )
+
+
+/** GitHub API latest-release address for a sibling app, derived from its source repo. */
+fun openAppLatestApiUrl(app: OpenApp): String =
+    "https://api.github.com/repos/" + app.sourceUrl.removePrefix("https://github.com/") + "/releases/latest"
+
+/**
+ * Resolve the newest formal release dynamically so sibling apps never lag a version
+ * behind hardcoded values. Requires: tag not older than the pinned fallback, an APK
+ * asset matching the app ABI (when pinned), positive size, a sha256 digest, and an
+ * https github.com download url. Anything missing returns null and the caller falls
+ * back to the pinned values; signer certs stay pinned regardless of version.
+ */
+fun parseOpenAppLatest(app: OpenApp, json: String): OpenApp? {
+    val o = JSONObject(json)
+    if (o.optBoolean("draft") || o.optBoolean("prerelease")) return null
+    val version = o.optString("tag_name").removePrefix("v").trim()
+    if (version.isBlank() || compareVersion(version, app.version) < 0) return null
+    val assets = o.optJSONArray("assets") ?: return null
+    for (i in 0 until assets.length()) {
+        val a = assets.optJSONObject(i) ?: continue
+        val name = a.optString("name")
+        if (!name.endsWith(".apk") || "test" in name.lowercase() || "debug" in name.lowercase()) continue
+        if (app.abi != null && app.abi !in name) continue
+        val size = a.optLong("size")
+        val sha = a.optString("digest").removePrefix("sha256:").trim().lowercase()
+        val url = a.optString("browser_download_url")
+        if (size <= 0 || !sha.matches(Regex("[0-9a-f]{64}"))) return null
+        if (!url.startsWith("https://github.com/")) return null
+        return app.copy(downloadUrl = url, size = size, sha256 = sha, version = version)
+    }
+    return null
+}
 
 /** API level -> Android release major; 0 = not yet adapted (SDK > 37), 11 = below minimum. */
 fun androidRelease(sdk: Int): Int = when (sdk) { 31, 32 -> 12; 33 -> 13; 34 -> 14; 35 -> 15; 36 -> 16; 37 -> 17; else -> if (sdk < 31) 11 else 0 }

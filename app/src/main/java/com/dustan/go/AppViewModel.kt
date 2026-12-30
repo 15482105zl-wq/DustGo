@@ -27,7 +27,7 @@ object Foreground { @Volatile var isForeground = false }
 
 data class DlState(val busy: Boolean = false, val fraction: Float = 0f, val msg: String = "",
                    val readyApk: String? = null, val installOpened: Boolean = false,
-                   val cancelled: Boolean = false)
+                   val cancelled: Boolean = false, val readySha256: String = "")
 
 enum class ConfigState { LOADING, OK, FAILED }
 
@@ -126,17 +126,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         val info = withContext(Dispatchers.IO) { archiveInfo(ctx, result.apk) }
                         if (!guard.isCurrent(gen)) return@run
                         if (info == null || !verifyPackage(entry.id, info.first, info.second)) {
-                            result.apk.parentFile?.deleteRecursively()
+                            withContext(Dispatchers.IO) { result.apk.parentFile?.deleteRecursively() }
                             downloads[entry.id] = DlState(msg = "安装包包名或签名对不上，已拒绝安装并清掉文件，请重新下载。")
                         } else if (Foreground.isForeground) {
                             val err = openInstaller(ctx, result.apk)
                             downloads[entry.id] = DlState(
                                 msg = err ?: "已打开系统安装，装完回来自动检测。",
                                 readyApk = if (err != null) result.apk.absolutePath else null,
-                                installOpened = err == null)
+                                installOpened = err == null, readySha256 = entry.sha256)
                         } else {
                             downloads[entry.id] = DlState(msg = "下载完成，点「继续安装」。",
-                                readyApk = result.apk.absolutePath)
+                                readyApk = result.apk.absolutePath, readySha256 = entry.sha256)
                         }
                     }
                 }
@@ -160,12 +160,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun installReady(id: String) {
-        val path = downloads[id]?.readyApk ?: return
-        if (!File(path).exists()) {
-            downloads[id] = DlState(msg = "安装包文件已不在了，请重新下载。"); return }
-        val err = openInstaller(ctx, File(path))
-        downloads[id] = DlState(msg = err ?: "已打开系统安装，装完回来自动检测。",
-            readyApk = if (err != null) path else null, installOpened = err == null)
+        val st = downloads[id] ?: return
+        val path = st.readyApk ?: return
+        if (st.busy) return
+        downloads[id] = st.copy(busy = true, msg = "正在校验安装包…")
+        viewModelScope.launch {
+            // Re-verify before handing to the installer: the cached file may have
+            // been replaced or corrupted since it was downloaded.
+            val ok = withContext(Dispatchers.IO) {
+                val f = File(path)
+                f.exists() && (st.readySha256.isBlank() ||
+                    runCatching { sha256Hex(f) }.getOrNull()
+                        ?.equals(st.readySha256, true) == true)
+            }
+            if (!ok) {
+                withContext(Dispatchers.IO) { File(path).delete() }
+                downloads[id] = DlState(msg = "安装包校验没通过或文件已不在了，请重新下载。")
+                return@launch
+            }
+            val err = openInstaller(ctx, File(path))
+            downloads[id] = DlState(msg = err ?: "已打开系统安装，装完回来自动检测。",
+                readyApk = if (err != null) path else null, installOpened = err == null,
+                readySha256 = st.readySha256)
+        }
     }
 
     /** Ids whose cache must not be cleaned: downloading/verifying, or holding a ready APK. */
@@ -180,41 +197,50 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (app.abi != null && app.abi !in android.os.Build.SUPPORTED_ABIS.toList()) {
             downloads[key] = DlState(msg = "这台手机不支持 ${app.abi}，装不了 ${app.name}。"); return
         }
-        val installed = runCatching {
-            ctx.packageManager.getPackageInfo(app.pkg, 0).versionName }.getOrNull()
-        if (installed != null && compareVersion(installed, app.version) >= 0) {
-            // Already current: cached package is dead weight, drop it and its partial,
-            // unless this app is mid-download/verify or holding a ready APK.
-            if (jobs[key]?.isActive != true && downloads[key]?.readyApk == null) {
-                File(File(ctx.cacheDir, "openapps"), app.id + ".apk").delete()
-                File(File(ctx.cacheDir, "openapps"), app.id + ".apk.tmp").delete()
-            }
-            downloads[key] = DlState(msg = "已装 ${app.name} $installed，已是最新正式版。", cancelled = true); return
-        }
         val guard = dlGuards.getOrPut(key) { GenerationGuard() }
         val gen = guard.next()
         val old = jobs[key]
-        downloads[key] = DlState(busy = true, msg = "准备下载…")
+        downloads[key] = DlState(busy = true, msg = "正在确认最新正式版…")
         val gate = dlGates.getOrPut(key) { SerialGate() }
         jobs[key] = viewModelScope.launch {
             old?.cancelAndJoin()
             if (!guard.isCurrent(gen)) return@launch
             gate.run {
             try {
-                val dst = File(File(ctx.cacheDir, "openapps"), app.id + ".apk")
+                // Dynamic entry: resolve the latest formal release (url/size/hash)
+                // at download time; any failure falls back to the pinned values,
+                // so a sibling release never leaves this app a version behind.
+                val tracker = newTracker(key)
+                val resolved = withContext(Dispatchers.IO) {
+                    runCatching {
+                        parseOpenAppLatest(app, fetchTextTracked(openAppLatestApiUrl(app), tracker))
+                    }.getOrNull()
+                } ?: app
+                if (!guard.isCurrent(gen)) return@run
+                val installed = runCatching {
+                    ctx.packageManager.getPackageInfo(resolved.pkg, 0).versionName }.getOrNull()
+                if (installed != null && compareVersion(installed, resolved.version) >= 0) {
+                    if (downloads[key]?.readyApk == null) withContext(Dispatchers.IO) {
+                        File(File(ctx.cacheDir, "openapps"), resolved.id + ".apk").delete()
+                        File(File(ctx.cacheDir, "openapps"), resolved.id + ".apk.tmp").delete()
+                    }
+                    downloads[key] = DlState(
+                        msg = "已装 ${resolved.name} $installed，已是最新正式版。", cancelled = true)
+                    return@run
+                }
+                // Snapshot the protected set on the main thread: jobs/downloads are
+                // plain maps and must never be read from an IO thread.
+                val protectedNames = OPEN_APPS.filter { other ->
+                    val k = openAppKey(other); val st = downloads[k]
+                    jobs[k]?.isActive == true || st?.busy == true || st?.readyApk != null
+                }.flatMap { listOf(it.id + ".apk", it.id + ".apk.tmp") }.toSet()
+                val dst = File(File(ctx.cacheDir, "openapps"), resolved.id + ".apk")
                 withContext(Dispatchers.IO) {
-                    // Protect every sibling app that is downloading, verifying, or
-                    // holding a finished APK ready to install: cleanup must not
-                    // delete their tmp/apk out from under them.
-                    val protectedNames = OPEN_APPS.filter { other ->
-                        val k = openAppKey(other); val st = downloads[k]
-                        jobs[k]?.isActive == true || st?.busy == true || st?.readyApk != null
-                    }.flatMap { listOf(it.id + ".apk", it.id + ".apk.tmp") }.toSet()
                     cleanupOpenAppCache(dst.parentFile!!, dst, protectedNames)
                 }
                 var lastF = -1f; var lastMs = 0L
-                val result = downloadSingle(dst, listOf(app.downloadUrl), app.size, app.sha256,
-                    label = app.name, tracker = newTracker(key)) { f, m ->
+                val result = downloadSingle(dst, listOf(resolved.downloadUrl), resolved.size,
+                    resolved.sha256, label = resolved.name, tracker = tracker) { f, m ->
                     val now = System.currentTimeMillis()
                     if (!shouldEmitProgress(lastF, lastMs, f, now)) return@downloadSingle
                     lastF = f; lastMs = now
@@ -229,18 +255,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     is DlResult.Ready -> {
                         val info = withContext(Dispatchers.IO) { archiveInfo(ctx, result.apk) }
                         if (!guard.isCurrent(gen)) return@run
-                        if (info == null || !verifyOpenApp(app, info.first, info.second)) {
-                            result.apk.delete()
+                        if (info == null || !verifyOpenApp(resolved, info.first, info.second)) {
+                            withContext(Dispatchers.IO) { result.apk.delete() }
                             downloads[key] = DlState(msg = "安装包包名或签名对不上，已拒绝安装并清掉文件，请重新下载。")
                         } else if (Foreground.isForeground) {
                             val err = openInstaller(ctx, result.apk)
                             downloads[key] = DlState(
                                 msg = err ?: "已打开系统安装，装完回来即可。",
                                 readyApk = if (err != null) result.apk.absolutePath else null,
-                                installOpened = err == null)
+                                installOpened = err == null, readySha256 = resolved.sha256)
                         } else {
                             downloads[key] = DlState(msg = "下载完成，点「继续安装」。",
-                                readyApk = result.apk.absolutePath)
+                                readyApk = result.apk.absolutePath, readySha256 = resolved.sha256)
                         }
                     }
                 }
@@ -265,10 +291,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun redownloadOpenApp(app: OpenApp) {
         val key = openAppKey(app)
         if (jobs[key]?.isActive == true) return // never delete files under a running task
-        File(File(ctx.cacheDir, "openapps"), app.id + ".apk").delete()
-        File(File(ctx.cacheDir, "openapps"), app.id + ".apk.tmp").delete()
-        downloads[key] = DlState()
-        startOpenAppDownload(app)
+        downloads[key] = DlState(busy = true, msg = "准备重新下载…")
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { // file deletion never runs on the main thread
+                File(File(ctx.cacheDir, "openapps"), app.id + ".apk").delete()
+                File(File(ctx.cacheDir, "openapps"), app.id + ".apk.tmp").delete()
+            }
+            downloads[key] = DlState()
+            startOpenAppDownload(app)
+        }
     }
 
     // ---- self update ----
@@ -406,7 +437,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         if (!updateGuard.isCurrent(gen)) return@run
                         updateDownloading = false
                         if (arch == null || !verifySelfUpdate(arch.first, arch.second, own)) {
-                            result.apk.delete()
+                            withContext(Dispatchers.IO) { result.apk.delete() }
                             updateMsg = "新版安装包包名或签名对不上，已拒绝安装，请稍后重试。"
                         } else if (Foreground.isForeground) {
                             val err = openInstaller(ctx, result.apk)
