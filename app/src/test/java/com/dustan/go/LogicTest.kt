@@ -47,7 +47,7 @@ class LogicTest {
         assertNull(pickEntry(e, "gsf", 34))
     }
     @Test fun configV2() {
-        val j = """{"packages":[{"id":"gsf","android":14,"version":"14","size":123,"sha256":"ab",
+        val j = """{"packages":[{"id":"gsf","android":14,"version":"14","size":123,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "chunks":[{"size":100,"sha256":"aa","urls":["https://a/1","https://b/1"]},
                       {"size":23,"sha256":"bb","urls":["https://a/2"]}]},
             {"id":"gms","version":"26.44.32","size":9,"sha256":"cd","chunks":["https://b/1"]}]}"""
@@ -91,8 +91,8 @@ class LogicTest {
         dir.deleteRecursively()
     }
     @Test fun cacheDirVersioned() {
-        val a = PkgEntry("gms", "1", 1, "abcdef0123456789", emptyList(), null)
-        val b = PkgEntry("gms", "2", 1, "0123456789abcdef", emptyList(), null)
+        val a = PkgEntry("gms", "1", 1, "abcdef012345"+"0".repeat(52), emptyList(), null)
+        val b = PkgEntry("gms", "2", 1, "0123456789ab"+"0".repeat(52), emptyList(), null)
         assertNotEquals(cacheDirName(a), cacheDirName(b))
         assertEquals("gms-abcdef012345", cacheDirName(a))
     }
@@ -117,9 +117,9 @@ class LogicTest {
         assertFalse(verifySelfUpdate("com.evil.go", own, own))
     }
     @Test fun releaseParse() {
-        val j = """{"tag_name":"v1.0.1","html_url":"https://github.com/x/y/releases/tag/v1.0.1",
+        val j = """{"tag_name":"v1.0.1","html_url":"https://github.com/15482105zl-wq/DustGo/releases/tag/v1.0.1",
             "assets":[{"name":"DustGo-v1.0.1.apk","size":123,"browser_download_url":"https://github.com/15482105zl-wq/DustGo/releases/download/v1.0.1/DustGo-v1.0.1.apk","digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-                        "url":"https://api.github.com/assets/1"}]}"""
+                        "url":"https://api.github.com/repos/15482105zl-wq/DustGo/releases/assets/1"}]}"""
         val r = parseRelease(j)!!
         assertEquals("1.0.1", r.version); assertEquals(2, r.apkUrls.size); assertEquals(123L, r.apkSize); assertEquals("b".repeat(64), r.apkSha256)
         assertNull(parseRelease("""{"assets":[]}"""))
@@ -178,13 +178,13 @@ class LogicTest {
         assertEquals(2, httpsOnly(urls).size)
     }
     @Test fun validConfigGate() {
-        fun e(id: String) = PkgEntry(id, "1", 1, "ab",
-            listOf(ChunkMeta(1, "aa", listOf("https://a/1"))), null)
+        fun e(id: String) = PkgEntry(id, "1", 1, "a".repeat(64),
+            listOf(ChunkMeta(1, "b".repeat(64), listOf("https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/x/part000"))), if (id=="gsf") 14 else null)
         assertTrue(isValidConfig(listOf(e("gsf"), e("gms"), e("vending"))))
         assertFalse(isValidConfig(emptyList()))
         assertFalse(isValidConfig(listOf(e("gsf"))))
         assertFalse(isValidConfig(listOf(e("gsf"), e("gms"),
-            PkgEntry("vending", "1", 1, "ab", emptyList(), null))))
+            PkgEntry("vending", "1", 1, "a".repeat(64), emptyList(), null))))
     }
     @Test fun playProbeOnlyMeasured204() {
         assertTrue(playProbeOk(204))
@@ -218,38 +218,38 @@ class LogicTest {
         assertTrue(shouldShowUpdateDialog(auto = false, dismissedThisVersion = true, snoozedThisLaunch = true))
     }
     @Test fun validConfigStrictHashAndSize() {
-        fun e(id: String, size: Long = 10, sha: String = "ab",
-              chunk: ChunkMeta = ChunkMeta(10, "aa", listOf("https://a/1"))) =
-            PkgEntry(id, "1", size, sha, listOf(chunk), null)
+        fun e(id: String, size: Long = 10, sha: String = "a".repeat(64),
+              chunk: ChunkMeta = ChunkMeta(10, "b".repeat(64), listOf("https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/x/part000"))) =
+            PkgEntry(id, "1", size, sha, listOf(chunk), if (id=="gsf") 14 else null)
         val good = listOf(e("gsf"), e("gms"), e("vending"))
         assertTrue(isValidConfig(good))
         assertFalse(isValidConfig(listOf(e("gsf", sha = ""), e("gms"), e("vending"))))
         assertFalse(isValidConfig(listOf(e("gsf", size = 0), e("gms"), e("vending"))))
-        assertFalse(isValidConfig(listOf(e("gsf"), e("gms", chunk = ChunkMeta(10, "", listOf("https://a/1"))), e("vending"))))
-        assertFalse(isValidConfig(listOf(e("gsf"), e("gms"), e("vending", chunk = ChunkMeta(0, "aa", listOf("https://a/1"))))))
+        assertFalse(isValidConfig(listOf(e("gsf"), e("gms", chunk = ChunkMeta(10, "", listOf("https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/x/part000"))), e("vending"))))
+        assertFalse(isValidConfig(listOf(e("gsf"), e("gms"), e("vending", chunk = ChunkMeta(0, "b".repeat(64), listOf("https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/x/part000"))))))
     }
     @Test fun jsDelivrThreeHostsAndUpdateIndex() {
         val urls = expandJsDelivr("https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/x/part000")
         assertEquals(JSDELIVR_HOSTS.map { "https://$it/gh/15482105zl-wq/DustGo@packages/x/part000" }, urls)
         assertEquals(4, CONFIG_URLS.size); assertEquals(4, UPDATE_INDEX_URLS.size)
-        val info = parseUpdateIndex("""{"version":"1.0.3","size":123,"sha256":"ab"}""")!!
-        assertEquals("1.0.3", info.version); assertEquals(123L, info.apkSize); assertEquals("ab", info.apkSha256)
+        val info = parseUpdateIndex("""{"version":"1.0.3","size":123,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}""")!!
+        assertEquals("1.0.3", info.version); assertEquals(123L, info.apkSize); assertEquals("a".repeat(64), info.apkSha256)
         assertEquals(5, info.apkUrls.size)
         assertTrue(JSDELIVR_HOSTS.all { h -> info.apkUrls.any { it.contains(h) } })
         // versioned mirror name, no stale-cache dustgo.apk for new clients
         assertTrue(info.apkUrls.take(4).all { it.endsWith("/dustgo-1.0.3.apk") })
         assertNull(parseUpdateIndex("""{"size":1}"""))
         // missing/zero size or blank sha256: index rejected, never skips hash check
-        assertNull(parseUpdateIndex("""{"version":"1.0.4","sha256":"ab"}"""))
-        assertNull(parseUpdateIndex("""{"version":"1.0.4","size":0,"sha256":"ab"}"""))
+        assertNull(parseUpdateIndex("""{"version":"1.0.4","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"""))
+        assertNull(parseUpdateIndex("""{"version":"1.0.4","size":0,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"""))
         assertNull(parseUpdateIndex("""{"version":"1.0.4","size":10}"""))
         assertNull(parseUpdateIndex("""{"version":"1.0.4","size":10,"sha256":"  "}"""))
         // explicit file field honoured, junk file field falls back to versioned name
         val named = parseUpdateIndex(
-            """{"version":"1.0.4","size":10,"sha256":"ab","file":"dustgo-1.0.4.apk"}""")!!
+            """{"version":"1.0.4","size":10,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","file":"dustgo-1.0.4.apk"}""")!!
         assertTrue(named.apkUrls.take(4).all { it.endsWith("/dustgo-1.0.4.apk") })
         val junk = parseUpdateIndex(
-            """{"version":"1.0.4","size":10,"sha256":"ab","file":"../evil.apk"}""")!!
+            """{"version":"1.0.4","size":10,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","file":"../evil.apk"}""")!!
         assertTrue(junk.apkUrls.take(4).all { it.endsWith("/dustgo-1.0.4.apk") })
     }
     @Test fun pickLatestReleaseHighestVersionThenMostUrls() {
@@ -281,9 +281,9 @@ class LogicTest {
         assertFalse(shouldShowDownload(Status.OK))
     }
     @Test fun updateIndexHyphenPrereleaseFile() {
-        val info = parseUpdateIndex(
-            """{"version":"1.0.6-beta.1","size":10,"sha256":"ab","file":"dustgo-1.0.6-beta.1.apk"}""")!!
-        assertTrue(info.apkUrls.take(4).all { it.endsWith("/dustgo-1.0.6-beta.1.apk") })
+        // Prerelease versions never enter the self-update channel.
+        assertNull(parseUpdateIndex(
+            """{"version":"1.0.6-beta.1","size":10,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","file":"dustgo-1.0.6-beta.1.apk"}"""))
     }
     @Test fun redirectStaysHttps() {
         assertEquals("https://b.example/x", redirectTarget("https://a.example/y", "https://b.example/x"))
@@ -354,12 +354,12 @@ class LogicTest {
             val stale = now - 8L * 24 * 3600 * 1000
             fun mk(name: String, mtime: Long) = java.io.File(dir, name).apply {
                 writeText("x"); setLastModified(mtime) }
-            val keep = mk("dustora.apk", stale)               // own stale finished: expires
+            val keep = mk("dustora.apk", stale)               // keep target: never deleted
             val siblingTmp = mk("dustskip.apk.tmp", now)      // being written: fresh
             val siblingReady = mk("dustskip.apk", stale)      // ready to install, protected
             val stray = mk("oldapp.apk", stale)               // expired, unprotected: dropped
             cleanupOpenAppCache(dir, keep, setOf("dustskip.apk", "dustskip.apk.tmp"), now)
-            assertFalse(keep.exists())
+            assertTrue(keep.exists())
             assertTrue(siblingTmp.exists())
             assertTrue(siblingReady.exists())
             assertFalse(stray.exists())
@@ -414,11 +414,24 @@ class LogicTest {
         val mixed = """{"tag_name":"v1.7.17","assets":[
             {"name":"bad.apk","size":0,"digest":"","browser_download_url":"https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.17/bad.apk"},
             {"name":"evil.apk","size":9,"digest":"sha256:$sha","browser_download_url":"https://github.com/evil/DustSkip/releases/download/v1.7.17/evil.apk"},
-            {"name":"dustskip-latest.apk","size":777,"digest":"sha256:$sha","browser_download_url":"https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.17/dustskip-latest.apk"}]}"""
+            {"name":"dustskip-v1.7.17-latest.apk","size":777,"digest":"sha256:$sha","browser_download_url":"https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.17/dustskip-v1.7.17-latest.apk"}]}"""
         assertEquals(777L, parseOpenAppLatest(skip, mixed)!!.size)
         assertFalse(isTestAssetName("dustskip-latest.apk"))
         assertTrue(isTestAssetName("dustskip-test.apk")); assertTrue(isTestAssetName("app-debug.apk"))
         assertFalse(readyHashOk("", sha)); assertFalse(readyHashOk(sha, null))
         assertTrue(readyHashOk(sha, sha.uppercase()))
+    }
+
+    @Test fun auditStrictParsing() {
+        assertNull(parseRelease("not json")); assertNull(parseUpdateIndex("{"))
+        assertNull(parseOpenAppLatest(OPEN_APPS[1], "[]"))
+        assertTrue(parseConfig("not json").isEmpty())
+        assertTrue(compareVersion("1.0.0-beta", "1.0.0") < 0)
+        assertTrue(compareVersion("1.0.0", "1.0.0-rc1") > 0)
+        assertTrue(isTestAssetName("app-beta.apk")); assertTrue(isTestAssetName("app-plugin.apk"))
+        assertFalse(isTestAssetName("dustskip-v1.7.17.apk"))
+        // traversal id/sha never yields a path segment with separators
+        val evil = PkgEntry("../../evil", "1", 1, "../../x", emptyList(), null)
+        assertFalse(cacheDirName(evil).contains("/")); assertFalse(cacheDirName(evil).contains(".."))
     }
 }

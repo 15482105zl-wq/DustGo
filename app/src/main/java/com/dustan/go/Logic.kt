@@ -50,6 +50,40 @@ val OPEN_APPS = listOf(
 fun openAppLatestApiUrl(app: OpenApp): String =
     "https://api.github.com/repos/" + app.sourceUrl.removePrefix("https://github.com/") + "/releases/latest"
 
+/** A SHA-256 digest is exactly 64 hex chars; anything else is never trusted. */
+fun isSha256Hex(s: String?): Boolean =
+    s != null && s.length == 64 && s.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+
+/** Hard ceiling for any single APK we will fetch (largest shipped package is ~325 MB). */
+const val MAX_APK_SIZE: Long = 512L * 1024 * 1024
+/** Hard ceiling for one config chunk (shipped chunks are 8 MiB). */
+const val MAX_CHUNK_SIZE: Long = 32L * 1024 * 1024
+
+/**
+ * A formal release version: dotted numbers only, no beta/rc/alpha-style suffix.
+ * Suffix versions must never pose as a formal release.
+ */
+fun isFormalVersion(v: String?): Boolean {
+    if (v.isNullOrBlank() || v.length > 32) return false
+    val parts = v.trim().split('.')
+    if (parts.size !in 1..6) return false
+    return parts.all { it.isNotEmpty() && it.length <= 9 && it.all { c -> c.isDigit() } }
+}
+
+/** Config versions additionally allow a numeric build suffix (gsf "14-13361510"). */
+fun isConfigVersion(v: String?): Boolean {
+    if (v.isNullOrBlank() || v.length > 32) return false
+    return Regex("""\d+(\.\d+){0,5}(-\d+)?""").matches(v.trim())
+}
+
+/** True when the version carries a pre-release style suffix (beta/rc/alpha/...). */
+fun hasPrereleaseSuffix(v: String): Boolean {
+    val lower = v.lowercase()
+    if (isFormalVersion(lower) || Regex("""\d+(\.\d+)*-\d+""").matches(lower)) return false
+    return Regex("""(alpha|beta|rc|preview|snapshot|dev|test|debug|pre)""").containsMatchIn(lower) ||
+        lower.contains('-') || lower.any { it.isLetter() }
+}
+
 /**
  * Resolve the newest formal release dynamically so sibling apps never lag a version
  * behind hardcoded values. Requires: tag not older than the pinned fallback, an APK
@@ -57,30 +91,46 @@ fun openAppLatestApiUrl(app: OpenApp): String =
  * https github.com download url. Anything missing returns null and the caller falls
  * back to the pinned values; signer certs stay pinned regardless of version.
  */
-fun parseOpenAppLatest(app: OpenApp, json: String): OpenApp? {
+fun parseOpenAppLatest(app: OpenApp, json: String): OpenApp? = try {
     val o = JSONObject(json)
-    if (o.optBoolean("draft") || o.optBoolean("prerelease")) return null
-    val version = o.optString("tag_name").removePrefix("v").trim()
-    if (version.isBlank() || compareVersion(version, app.version) < 0) return null
-    val assets = o.optJSONArray("assets") ?: return null
-    for (i in 0 until assets.length()) {
-        val a = assets.optJSONObject(i) ?: continue
-        val name = a.optString("name")
-        if (!name.endsWith(".apk") || isTestAssetName(name)) continue
-        if (app.abi != null && app.abi !in name) continue
-        val size = a.optLong("size")
-        val sha = a.optString("digest").removePrefix("sha256:").trim().lowercase()
-        val url = a.optString("browser_download_url")
-        if (size <= 0 || !sha.matches(Regex("[0-9a-f]{64}"))) continue
-        if (!url.startsWith(app.sourceUrl + "/releases/download/")) continue
-        return app.copy(downloadUrl = url, size = size, sha256 = sha, version = version)
+    if (o.optBoolean("draft") || o.optBoolean("prerelease")) null
+    else {
+        val tag = o.optString("tag_name").trim()
+        val version = tag.removePrefix("v").trim()
+        val assets = o.optJSONArray("assets")
+        if (!isFormalVersion(version) || compareVersion(version, app.version) < 0 || assets == null) null
+        else {
+            var found: OpenApp? = null
+            for (i in 0 until assets.length()) {
+                val a = assets.optJSONObject(i) ?: continue
+                val name = a.optString("name")
+                // Asset must be bound to this app and this version, not just any .apk:
+                // name carries the app id and the version, no beta/rc/plugin/test flavour.
+                val lower = name.lowercase()
+                if (!lower.endsWith(".apk") || isTestAssetName(name)) continue
+                if (app.id.lowercase() !in lower || version !in name) continue
+                if (app.abi != null && app.abi !in name) continue
+                val size = a.optLong("size")
+                val sha = a.optString("digest").removePrefix("sha256:").trim().lowercase()
+                val url = a.optString("browser_download_url")
+                if (size <= 0 || size > MAX_APK_SIZE || !isSha256Hex(sha)) continue
+                // Exact release-asset address for this tag + asset name, nothing else.
+                if (url != app.sourceUrl + "/releases/download/" + tag + "/" + name) continue
+                found = app.copy(downloadUrl = url, size = size, sha256 = sha, version = version)
+                break
+            }
+            found
+        }
     }
-    return null
-}
+} catch (e: Exception) { null }
 
-/** Test/debug asset names only as whole tokens, so "latest.apk" is not mistaken for a test build. */
+/**
+ * Non-formal asset flavours, matched as whole tokens (optional trailing digits),
+ * so "latest.apk" is not mistaken for a test build but "app-beta1.apk" is caught.
+ */
 fun isTestAssetName(name: String): Boolean =
-    Regex("(^|[-_.])(test|debug)([-_.]|$)").containsMatchIn(name.lowercase())
+    Regex("(^|[-_.])(test|debug|beta|rc|alpha|preview|snapshot|plugin|dev)\\d*([-_.]|$)")
+        .containsMatchIn(name.lowercase())
 
 /** Ready-APK re-verify gate: a blank expected hash never passes. */
 fun readyHashOk(expected: String, actual: String?): Boolean =
@@ -117,14 +167,60 @@ fun evaluate(id: String, installed: InstalledInfo?, sdk: Int, recommended: Strin
     return Status.OK to "已装 · $v"
 }
 
+/**
+ * Version order with suffix awareness: a pre-release suffix (alpha < beta < rc <
+ * formal) sorts below the same dotted core, so "1.0.1-beta" never beats "1.0.1".
+ * A purely numeric "-<build>" suffix (gsf "14-13361510") counts as an extra
+ * numeric segment; "+build" metadata is ignored.
+ */
 fun compareVersion(a: String, b: String): Int {
-    val pa = a.split('.').map { it.takeWhile { c -> c.isDigit() }.toIntOrNull() ?: 0 }
-    val pb = b.split('.').map { it.takeWhile { c -> c.isDigit() }.toIntOrNull() ?: 0 }
+    fun parse(v: String): Triple<List<Long>, Int, Long> {
+        var s = v.trim().removePrefix("v").substringBefore('+')
+        var rank = 3 // formal
+        var preNum = 0L
+        val dash = s.indexOf('-')
+        if (dash >= 0) {
+            val suffix = s.substring(dash + 1).lowercase()
+            s = s.substring(0, dash)
+            if (suffix.isNotEmpty() && suffix.all { it.isDigit() }) {
+                // numeric build suffix: extra core segment, still formal
+                val core = s.split('.').map { it.takeWhile { c -> c.isDigit() }.toLongOrNull() ?: 0L } +
+                    (suffix.toLongOrNull() ?: 0L)
+                return Triple(core, rank, preNum)
+            }
+            rank = when {
+                suffix.startsWith("alpha") || suffix.startsWith("dev") ||
+                    suffix.startsWith("snapshot") -> 0
+                suffix.startsWith("beta") -> 1
+                suffix.startsWith("rc") || suffix.startsWith("pre") -> 2
+                else -> 1 // unknown suffix: treat as pre-release, never formal
+            }
+            preNum = suffix.filter { it.isDigit() }.toLongOrNull() ?: 0L
+        }
+        val core = s.split('.').map { seg ->
+            val digits = seg.takeWhile { it.isDigit() }
+            val rest = seg.substring(digits.length).lowercase()
+            if (rest.isNotEmpty()) { // attached suffix like "1beta" / "2rc1"
+                rank = minOf(rank, when {
+                    rest.startsWith("alpha") || rest.startsWith("dev") -> 0
+                    rest.startsWith("beta") -> 1
+                    rest.startsWith("rc") || rest.startsWith("pre") -> 2
+                    else -> 1
+                })
+                if (preNum == 0L) preNum = rest.filter { it.isDigit() }.toLongOrNull() ?: 0L
+            }
+            digits.toLongOrNull() ?: 0L
+        }
+        return Triple(core, rank, preNum)
+    }
+    val (pa, ra, na) = parse(a)
+    val (pb, rb, nb) = parse(b)
     for (i in 0 until maxOf(pa.size, pb.size)) {
-        val d = (pa.getOrElse(i) { 0 }) - (pb.getOrElse(i) { 0 })
+        val d = pa.getOrElse(i) { 0L }.compareTo(pb.getOrElse(i) { 0L })
         if (d != 0) return d
     }
-    return 0
+    if (ra != rb) return ra - rb
+    return na.compareTo(nb)
 }
 
 /** Download button only for genuinely missing/outdated/mismatched (or unreadable version). */
@@ -154,6 +250,60 @@ fun shouldShowKnownUpdateDialog(knownVersion: String?, currentVersion: String, d
 class SerialGate {
     private val mutex = Mutex()
     suspend fun <T> run(block: suspend () -> T): T = mutex.withLock { block() }
+}
+
+/**
+ * Global storage reservation pool: concurrent downloads reserve the bytes they
+ * still have to write, so two downloads that each fit alone cannot together
+ * oversell the free space. Holders shrink their reservation as bytes land on
+ * disk (free space already reflects those), and must release in a finally.
+ */
+class StorageReservations {
+    private val held = mutableMapOf<Reservation, Long>()
+
+    inner class Reservation internal constructor(initial: Long) {
+        @Volatile var remaining: Long = initial
+            private set
+        fun update(newRemaining: Long) {
+            synchronized(this@StorageReservations) {
+                if (this in held) { remaining = newRemaining.coerceAtLeast(0); held[this] = remaining }
+            }
+        }
+        fun release() {
+            synchronized(this@StorageReservations) { held.remove(this); remaining = 0 }
+        }
+    }
+
+    /** Reserve [need] future-write bytes against [freeBytes]; null when it does not fit. */
+    fun tryAcquire(need: Long, freeBytes: Long): Reservation? {
+        if (need <= 0) return Reservation(0).also { synchronized(this) { held[it] = 0 } }
+        synchronized(this) {
+            val others = held.values.sum()
+            if (need > freeBytes - others) return null
+            return Reservation(need).also { held[it] = need }
+        }
+    }
+
+    fun totalReserved(): Long = synchronized(this) { held.values.sum() }
+}
+
+/** Exponential retry backoff for round [round] (1-based): 0.5s, 1s, 2s, ... capped 8s. */
+fun retryBackoffMs(round: Int): Long =
+    (500L shl (round - 1).coerceIn(0, 4)).coerceAtMost(8_000L)
+
+/**
+ * Parse a Retry-After header (delta-seconds or HTTP-date) into a wait in ms,
+ * capped at 30s; null when absent/unparseable. [nowMs] is injectable for tests.
+ */
+fun retryAfterMs(header: String?, nowMs: Long = System.currentTimeMillis()): Long? {
+    val h = header?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    h.toLongOrNull()?.let { return (it.coerceIn(0, 30) * 1000L) }
+    return try {
+        val fmt = java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", java.util.Locale.US)
+        fmt.timeZone = java.util.TimeZone.getTimeZone("GMT")
+        val at = fmt.parse(h)?.time ?: return null
+        (at - nowMs).coerceIn(0, 30_000L)
+    } catch (e: Exception) { null }
 }
 
 /**
@@ -226,17 +376,62 @@ fun orderUrls(urls: List<String>, preferredHost: String?): List<String> {
     return https.sortedByDescending { hostOf(it) == preferredHost }
 }
 
+/** Component ids a config may carry; anything else (incl. path tricks) rejects the config. */
+val CONFIG_IDS: Set<String> = COMPONENTS.map { it.id }.toSet()
+
 /**
- * A config is usable only if it carries the core components and every package/chunk
- * has a non-empty sha256 and size > 0; anything missing falls through to the next source.
+ * Chunk download addresses are narrowed to our own packages branch on the three
+ * jsDelivr hosts + GitHub raw: https only, no userinfo/port/query/fragment,
+ * no percent-encoding or dot segments that could smuggle a different path.
+ */
+fun isAllowedChunkUrl(url: String): Boolean {
+    if (url.length > 512) return false
+    val uri = try { java.net.URI(url) } catch (e: Exception) { return false }
+    if (uri.scheme != "https" || uri.userInfo != null || uri.query != null ||
+        uri.fragment != null || uri.port != -1 && uri.port != 443) return false
+    val path = uri.path ?: return false
+    if ('%' in path || '\\' in path) return false
+    if (path.split('/').any { it == "." || it == ".." }) return false
+    return when (uri.host) {
+        in JSDELIVR_HOSTS -> path.startsWith("/gh/15482105zl-wq/DustGo@packages/") &&
+            path.length > "/gh/15482105zl-wq/DustGo@packages/".length
+        "raw.githubusercontent.com" -> path.startsWith("/15482105zl-wq/DustGo/packages/") &&
+            path.length > "/15482105zl-wq/DustGo/packages/".length
+        else -> false
+    }
+}
+
+/**
+ * A config is usable only if it carries the core components and every entry is
+ * fully sane: whitelisted id, unique (id, android), formal-ish version, size
+ * within caps, 64-hex sha256 for package and every chunk, chunk sizes summing
+ * exactly to the package size, and chunk urls on the allowed hosts/paths.
+ * Anything off rejects the whole config and the caller falls to the next source,
+ * so a compromised/mis-typed config can neither traverse paths nor loop re-downloads.
  */
 fun isValidConfig(entries: List<PkgEntry>): Boolean {
-    if (entries.isEmpty()) return false
+    if (entries.isEmpty() || entries.size > 32) return false
     val ids = entries.map { it.id }.toSet()
     if (!ids.containsAll(listOf("gsf", "gms", "vending"))) return false
+    // Duplicate (id, android) rows would make pickEntry ambiguous.
+    if (entries.map { it.id to it.android }.toSet().size != entries.size) return false
     return entries.all { e ->
-        e.sha256.isNotBlank() && e.size > 0 && e.chunks.isNotEmpty() &&
-            e.chunks.all { c -> c.sha256.isNotBlank() && c.size > 0 && httpsOnly(c.urls).isNotEmpty() }
+        e.id in CONFIG_IDS &&
+            isConfigVersion(e.version) &&
+            e.size in 1..MAX_APK_SIZE &&
+            isSha256Hex(e.sha256) &&
+            (if (e.id == "gsf") e.android != null && e.android in 12..17
+             else e.android == null || e.android in 12..17) &&
+            e.chunks.isNotEmpty() && e.chunks.size <= 256 &&
+            e.chunks.all { c ->
+                c.size in 1..MAX_CHUNK_SIZE && c.size <= e.size &&
+                    isSha256Hex(c.sha256) &&
+                    c.urls.isNotEmpty() && c.urls.size <= 8 &&
+                    c.urls.toSet().size == c.urls.size &&
+                    c.urls.all { isAllowedChunkUrl(it) }
+            } &&
+            // Chunk sizes must sum exactly to the package size (overflow-safe).
+            e.chunks.fold(0L) { acc, c -> if (acc > e.size) acc else acc + c.size } == e.size
     }
 }
 
@@ -253,32 +448,49 @@ data class ChunkMeta(val size: Long, val sha256: String, val urls: List<String>)
 data class PkgEntry(val id: String, val version: String, val size: Long, val sha256: String,
                     val chunks: List<ChunkMeta>, val android: Int?)
 
-/** Parse config/packages.json (v2 chunk objects; legacy string chunks still accepted). Throws on malformed JSON. */
-fun parseConfig(json: String): List<PkgEntry> {
-    val arr = JSONObject(json).optJSONArray("packages") ?: return emptyList()
-    val out = mutableListOf<PkgEntry>()
-    for (i in 0 until arr.length()) {
-        val o = arr.optJSONObject(i) ?: continue
-        val id = o.optString("id"); if (id.isBlank()) continue
-        val chunks = mutableListOf<ChunkMeta>()
-        val ca = o.optJSONArray("chunks")
-        if (ca != null) for (j in 0 until ca.length()) {
-            val c = ca.opt(j)
-            when (c) {
-                is String -> chunks += ChunkMeta(0, "", listOf(c))
-                is JSONObject -> {
-                    val urls = mutableListOf<String>()
-                    val ua = c.optJSONArray("urls")
-                    if (ua != null) for (k in 0 until ua.length()) ua.optString(k).takeIf { it.isNotBlank() }?.let(urls::add)
-                    if (urls.isNotEmpty()) chunks += ChunkMeta(c.optLong("size"), c.optString("sha256"), urls)
+/**
+ * Parse config/packages.json (v2 chunk objects; legacy string chunks still parsed
+ * but rejected by [isValidConfig]). Malformed JSON returns empty, never throws,
+ * so the caller falls through to the next config address.
+ */
+fun parseConfig(json: String): List<PkgEntry> = try {
+    val arr = JSONObject(json).optJSONArray("packages")
+    if (arr == null || arr.length() > 64) emptyList()
+    else {
+        val out = mutableListOf<PkgEntry>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id").trim(); if (id.isBlank()) continue
+            val chunks = mutableListOf<ChunkMeta>()
+            val ca = o.optJSONArray("chunks")
+            if (ca != null && ca.length() <= 512) for (j in 0 until ca.length()) {
+                when (val c = ca.opt(j)) {
+                    is String -> chunks += ChunkMeta(0, "", listOf(c.trim()))
+                    is JSONObject -> {
+                        val urls = mutableListOf<String>()
+                        val ua = c.optJSONArray("urls")
+                        if (ua != null && ua.length() <= 16)
+                            for (k in 0 until ua.length())
+                                ua.optString(k).trim().takeIf { it.isNotBlank() }?.let(urls::add)
+                        if (urls.isNotEmpty()) chunks += ChunkMeta(
+                            c.optLong("size"),
+                            c.optString("sha256").trim().lowercase(),
+                            urls.distinct())
+                    }
                 }
             }
+            val androidRaw = o.opt("android")
+            val android = when {
+                androidRaw == null || androidRaw == JSONObject.NULL -> null
+                androidRaw is Number && androidRaw.toDouble() % 1.0 == 0.0 -> androidRaw.toInt()
+                else -> -1 // malformed android marker: isValidConfig rejects it
+            }
+            out += PkgEntry(id, o.optString("version").trim(), o.optLong("size"),
+                o.optString("sha256").trim().lowercase(), chunks, android)
         }
-        out += PkgEntry(id, o.optString("version"), o.optLong("size"), o.optString("sha256"),
-            chunks, if (o.has("android")) o.optInt("android") else null)
+        out
     }
-    return out
-}
+} catch (e: Exception) { emptyList() }
 
 /** Pick the package entry for this device: gsf must carry an android field matching this release exactly. */
 fun pickEntry(entries: List<PkgEntry>, id: String, sdk: Int): PkgEntry? =
@@ -308,10 +520,22 @@ fun verifyPackage(id: String, archivePkg: String?, certSha256: List<String>): Bo
     return certSha256.all { it.lowercase() in pinned }
 }
 
-/** Self-update gate: same package, signer identical to the running app's signer set. */
-fun verifySelfUpdate(archivePkg: String?, certSha256: List<String>, ownCertSha256: List<String>): Boolean =
-    archivePkg == "com.dustan.go" && certSha256.isNotEmpty() && ownCertSha256.isNotEmpty() &&
-        certSha256.map { it.lowercase() }.toSet() == ownCertSha256.map { it.lowercase() }.toSet()
+/**
+ * Self-update gate with signing-key rotation: same package, and the archive's
+ * signer lineage must intersect our own. Callers pass the full certificate
+ * history (see archiveInfo/ownCerts), so an APK signed with a rotated key whose
+ * verified lineage contains our current key passes, while an unrelated signer
+ * never does. Explicit history lists may be passed separately as well.
+ */
+fun verifySelfUpdate(archivePkg: String?, certSha256: List<String>, ownCertSha256: List<String>,
+                     archiveHistory: List<String> = emptyList(),
+                     ownHistory: List<String> = emptyList()): Boolean {
+    if (archivePkg != "com.dustan.go") return false
+    val archive = (certSha256 + archiveHistory).map { it.lowercase() }.toSet()
+    val own = (ownCertSha256 + ownHistory).map { it.lowercase() }.toSet()
+    if (certSha256.isEmpty() || ownCertSha256.isEmpty()) return false
+    return archive.intersect(own).isNotEmpty()
+}
 
 /** Sibling-app install gate: package name match and every signer pinned for this app. */
 fun verifyOpenApp(app: OpenApp, archivePkg: String?, certSha256: List<String>): Boolean =
@@ -351,19 +575,38 @@ fun contentRangeOk(header: String?, resumeFrom: Long, expectedSize: Long): Boole
     return true
 }
 
-/** A cached chunk is reusable only if size and hash both match the manifest (when known). */
-fun chunkValid(file: File, meta: ChunkMeta): Boolean {
+/** A cached chunk is reusable only if size and a well-formed hash both match the manifest. */
+fun chunkValid(file: File, meta: ChunkMeta, checkActive: () -> Unit = {}): Boolean {
     if (!file.exists() || file.length() == 0L) return false
-    if (meta.size > 0 && file.length() != meta.size) return false
-    if (meta.sha256.isNotEmpty() && !sha256Hex(file).equals(meta.sha256, true)) return false
-    return true
+    if (meta.size <= 0 || file.length() != meta.size) return false
+    if (!isSha256Hex(meta.sha256)) return false
+    return sha256Hex(file, checkActive).equals(meta.sha256, true)
 }
 
-fun cacheDirName(entry: PkgEntry): String = "${entry.id}-${entry.sha256.take(12)}"
+/**
+ * Cache dir name, traversal-proof even for a hostile entry that bypassed config
+ * validation: the id is reduced to a safe token and the sha part is hex or a
+ * hash of the raw value, so the result is always a single plain path segment.
+ */
+fun cacheDirName(entry: PkgEntry): String {
+    val safeId = entry.id.lowercase().takeIf { it.matches(Regex("[a-z0-9][a-z0-9_-]{0,31}")) }
+        ?: ("pkg-" + MessageDigest.getInstance("SHA-256")
+            .digest(entry.id.toByteArray()).joinToString("") { "%02x".format(it) }.take(8))
+    val shaPart = if (isSha256Hex(entry.sha256)) entry.sha256.lowercase().take(12)
+        else MessageDigest.getInstance("SHA-256")
+            .digest(entry.sha256.toByteArray()).joinToString("") { "%02x".format(it) }.take(12)
+    return "$safeId-$shaPart"
+}
 
-/** Bytes still needed on disk: chunks + assembled APK ≈ 2× package, minus valid chunks already held. */
-fun spaceShortfall(entry: PkgEntry, validChunkBytes: Long, freeBytes: Long): Long {
-    val need = entry.size * 2 - validChunkBytes
+/**
+ * Additional free bytes still needed, by remaining work only: chunks not yet
+ * validly held plus the assembled APK bytes not yet on disk. Bytes already
+ * held are already reflected in [freeBytes] and are not charged twice.
+ */
+fun spaceShortfall(entry: PkgEntry, validChunkBytes: Long, freeBytes: Long,
+                   assembledHeldBytes: Long = 0): Long {
+    val need = (entry.size - validChunkBytes).coerceAtLeast(0) +
+        (entry.size - assembledHeldBytes).coerceAtLeast(0)
     return if (freeBytes >= need) 0 else need - freeBytes
 }
 
@@ -372,27 +615,47 @@ fun shouldAutoCheck(lastCheckMs: Long, snoozeUntilMs: Long, nowMs: Long): Boolea
     nowMs >= snoozeUntilMs && nowMs - lastCheckMs >= 24L * 60 * 60 * 1000
 
 data class ReleaseInfo(val version: String, val pageUrl: String, val apkUrls: List<String>,
-                       val apkSize: Long, val apkSha256: String = "")
+                       val apkSize: Long, val apkSha256: String = "",
+                       val fromMirror: Boolean = false)
 
-/** Parse GitHub releases/latest JSON; null when tag or APK asset is missing (caller shows 检查失败). */
-fun parseRelease(json: String): ReleaseInfo? {
+/**
+ * Parse GitHub releases/latest JSON; null (never throws) when anything is off:
+ * draft/prerelease, non-formal tag, no asset bound to this version by name
+ * (DustGo-v<version>.apk), missing/malformed sha256 digest, or bad size.
+ * The second address is kept only when it is a well-formed GitHub API asset
+ * url for this repo, and html_url is trusted only when it is exactly this
+ * release's page (otherwise the canonical page is substituted).
+ */
+fun parseRelease(json: String): ReleaseInfo? = try {
     val o = JSONObject(json)
-    val tag = o.optString("tag_name").removePrefix("v").trim()
-    if (tag.isBlank()) return null
-    val assets = o.optJSONArray("assets") ?: return null
-    for (i in 0 until assets.length()) {
-        val a = assets.optJSONObject(i) ?: continue
-        val name = a.optString("name")
-        if (!name.endsWith(".apk") || isTestAssetName(name)) continue
-        val dl = a.optString("browser_download_url")
-        if (!dl.startsWith("https://github.com/15482105zl-wq/DustGo/releases/download/")) continue
-        val urls = listOf(dl, a.optString("url")).filter { it.isNotBlank() }
-        val sha = a.optString("digest").removePrefix("sha256:").trim().lowercase()
-            .takeIf { it.matches(Regex("[0-9a-f]{64}")) } ?: ""
-        return ReleaseInfo(tag, o.optString("html_url"), urls, a.optLong("size"), sha)
+    val rawTag = o.optString("tag_name").trim()
+    val tag = rawTag.removePrefix("v").trim()
+    val assets = o.optJSONArray("assets")
+    if (o.optBoolean("draft") || o.optBoolean("prerelease") ||
+        !isFormalVersion(tag) || assets == null) null
+    else {
+        val expectedName = "DustGo-v$tag.apk"
+        var found: ReleaseInfo? = null
+        for (i in 0 until assets.length()) {
+            val a = assets.optJSONObject(i) ?: continue
+            val name = a.optString("name")
+            if (name != expectedName || isTestAssetName(name)) continue
+            val dl = a.optString("browser_download_url")
+            if (dl != "https://github.com/15482105zl-wq/DustGo/releases/download/$rawTag/$name") continue
+            val size = a.optLong("size")
+            val sha = a.optString("digest").removePrefix("sha256:").trim().lowercase()
+            if (size <= 0 || size > MAX_APK_SIZE || !isSha256Hex(sha)) continue
+            val apiUrl = a.optString("url").trim()
+                .takeIf { Regex("""https://api\.github\.com/repos/15482105zl-wq/DustGo/releases/assets/\d+""")
+                    .matches(it) }
+            val canonicalPage = "https://github.com/15482105zl-wq/DustGo/releases/tag/$rawTag"
+            val page = o.optString("html_url").trim().takeIf { it == canonicalPage } ?: canonicalPage
+            found = ReleaseInfo(tag, page, listOfNotNull(dl, apiUrl), size, sha)
+            break
+        }
+        found
     }
-    return null
-}
+} catch (e: Exception) { null }
 
 /**
  * Parse mirror-branch update index ({version,size,sha256,file?}); APK urls span the three
@@ -403,26 +666,47 @@ fun parseRelease(json: String): ReleaseInfo? {
  * same-version mirror results outrank the GitHub API, and a hash-less index would
  * silently skip download verification.
  */
-fun parseUpdateIndex(json: String): ReleaseInfo? {
+fun parseUpdateIndex(json: String): ReleaseInfo? = try {
     val o = JSONObject(json)
     val version = o.optString("version").removePrefix("v").trim()
-    val size = o.optLong("size"); val sha = o.optString("sha256").trim()
-    if (version.isBlank() || size <= 0 || sha.isBlank()) return null
-    val file = o.optString("file").trim()
-        .takeIf { it.matches(Regex("dustgo-[A-Za-z0-9.-]+\\.apk")) } ?: "dustgo-$version.apk"
-    val urls = expandJsDelivr("https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@mirror/$file") +
-        listOf("https://raw.githubusercontent.com/15482105zl-wq/DustGo/mirror/$file",
-               "https://github.com/15482105zl-wq/DustGo/releases/download/v$version/DustGo-v$version.apk")
-    return ReleaseInfo(version, "https://github.com/15482105zl-wq/DustGo/releases/tag/v$version",
-        urls, size, sha)
-}
-
-/** Highest version wins; ties go to the result with more download addresses. */
-fun pickLatestRelease(infos: List<ReleaseInfo>): ReleaseInfo? =
-    infos.maxWithOrNull { a, b ->
-        val c = compareVersion(a.version, b.version)
-        if (c != 0) c else a.apkUrls.size - b.apkUrls.size
+    val size = o.optLong("size")
+    val sha = o.optString("sha256").trim().lowercase()
+    if (!isFormalVersion(version) || size <= 0 || size > MAX_APK_SIZE || !isSha256Hex(sha)) null
+    else {
+        // File name is bound to the version; anything else falls back to the bound name.
+        val file = o.optString("file").trim()
+            .takeIf { it == "dustgo-$version.apk" } ?: "dustgo-$version.apk"
+        val urls = expandJsDelivr("https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@mirror/$file") +
+            listOf("https://raw.githubusercontent.com/15482105zl-wq/DustGo/mirror/$file",
+                   "https://github.com/15482105zl-wq/DustGo/releases/download/v$version/DustGo-v$version.apk")
+        ReleaseInfo(version, "https://github.com/15482105zl-wq/DustGo/releases/tag/v$version",
+            urls, size, sha, fromMirror = true)
     }
+} catch (e: Exception) { null }
+
+/**
+ * Highest formal version wins. Same-version results are merged: the primary
+ * record prefers a non-mirror (GitHub API) result with a well-formed sha, so a
+ * wrong-but-well-formed mirror sha cannot permanently block self-update, while
+ * the mirror addresses stay in the list as extra sources (a hash mismatch on
+ * one source now falls through to the next). Pre-release versions never win
+ * over a formal one (compareVersion ranks them below the same core, and a
+ * higher-core pre-release is dropped when any formal result exists).
+ */
+fun pickLatestRelease(infos: List<ReleaseInfo>): ReleaseInfo? {
+    if (infos.isEmpty()) return null
+    val formal = infos.filter { isFormalVersion(it.version) }
+    val pool = formal.ifEmpty { infos }
+    val bestVersion = pool.maxWithOrNull { a, b -> compareVersion(a.version, b.version) }!!.version
+    val same = pool.filter { compareVersion(it.version, bestVersion) == 0 }
+    val primary = same.sortedWith(
+        compareBy<ReleaseInfo> { it.fromMirror }
+            .thenBy { !isSha256Hex(it.apkSha256) }
+            .thenByDescending { it.apkUrls.size }
+    ).first()
+    val mergedUrls = (primary.apkUrls + same.flatMap { it.apkUrls }).distinct()
+    return if (mergedUrls == primary.apkUrls) primary else primary.copy(apkUrls = mergedUrls)
+}
 
 /** Connectivity failure wording by cause. */
 fun connectError(kind: String): String = when (kind) {

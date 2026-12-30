@@ -1,28 +1,72 @@
 name: Release
-permissions: { contents: write }
+permissions: { contents: read }
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 on: { push: { tags: ['v*'] }, workflow_dispatch: {} }
 jobs:
-  build:
+  verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - name: Check tag matches versionName/versionCode
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Tag $TAG is not v<major>.<minor>.<patch>"; exit 1
+          fi
+          VER="${TAG#v}"
+          NAME=$(grep -Eo 'versionName = "[^"]+"' app/build.gradle.kts | head -1 | cut -d'"' -f2)
+          CODE=$(grep -Eo 'versionCode = [0-9]+' app/build.gradle.kts | head -1 | grep -Eo '[0-9]+')
+          if [ "$VER" != "$NAME" ]; then
+            echo "::error::Tag $TAG does not match versionName $NAME"; exit 1
+          fi
+          EXPECTED=$(printf '%s' "$VER" | awk -F. '{ print $1 * 10000 + $2 * 100 + $3 }')
+          if [ "$CODE" != "$EXPECTED" ]; then
+            echo "::error::versionCode $CODE does not match $EXPECTED for versionName $NAME"; exit 1
+          fi
+          echo "Tag $TAG matches versionName $NAME / versionCode $CODE"
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17', cache: gradle }
       - run: ./gradlew testDebugUnitTest
+  build:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17', cache: gradle }
       - name: Decode keystore
-        run: echo "${{ secrets.DUSTGO_KEYSTORE_B64 }}" | base64 -d > /tmp/dustgo.jks
+        env:
+          KS_B64: ${{ secrets.DUSTGO_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KS_B64" ]; then echo "::error::DUSTGO_KEYSTORE_B64 secret is empty"; exit 1; fi
+          umask 077
+          printf '%s' "$KS_B64" | base64 -d > /tmp/dustgo.jks
+          if [ ! -s /tmp/dustgo.jks ]; then echo "::error::Decoded keystore is empty"; exit 1; fi
       - name: Build signed release
         env:
           KS_PASS: ${{ secrets.DUSTGO_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.DUSTGO_KEY_ALIAS }}
         run: |
+          if [ -z "$KS_PASS" ] || [ -z "$KEY_ALIAS" ]; then
+            echo "::error::DUSTGO_KEYSTORE_PASSWORD / DUSTGO_KEY_ALIAS secret is empty"; exit 1
+          fi
           ./gradlew assembleRelease
-          BT=$(ls -d $ANDROID_HOME/build-tools/* | tail -1)
-          $BT/apksigner sign --ks /tmp/dustgo.jks --ks-pass env:KS_PASS --key-pass env:KS_PASS \
-            --ks-key-alias "$KEY_ALIAS" --out DustGo-${GITHUB_REF_NAME}.apk \
-            app/build/outputs/apk/release/app-release-unsigned.apk
-          $BT/apksigner verify --print-certs DustGo-${GITHUB_REF_NAME}.apk
-          SIZE=$(stat -c%s DustGo-${GITHUB_REF_NAME}.apk)
+          UNSIGNED=app/build/outputs/apk/release/app-release-unsigned.apk
+          if [ ! -s "$UNSIGNED" ]; then echo "::error::Unsigned APK missing: $UNSIGNED"; exit 1; fi
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" sign --ks /tmp/dustgo.jks --ks-pass env:KS_PASS --key-pass env:KS_PASS \
+            --ks-key-alias "$KEY_ALIAS" --out "DustGo-${GITHUB_REF_NAME}.apk" \
+            "$UNSIGNED"
+          "$BT/apksigner" verify --print-certs "DustGo-${GITHUB_REF_NAME}.apk"
+          SIZE=$(stat -c%s "DustGo-${GITHUB_REF_NAME}.apk")
           echo "APK size: $SIZE bytes (R8 shrunk, gate 3000000)"
           if [ "$SIZE" -gt 3000000 ]; then echo "::error::APK $SIZE exceeds 3000000 gate"; exit 1; fi
       - name: Upload R8 mapping (crash de-obfuscation)
@@ -32,6 +76,7 @@ jobs:
           name: mapping-${{ github.ref_name }}
           path: app/build/outputs/mapping/release/mapping.txt
           if-no-files-found: error
+          retention-days: 90
       - name: Sync update mirror branch (jsDelivr multi-host self-update)
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -43,7 +88,7 @@ jobs:
           cp "$APK" "/tmp/mirror/dustgo-$VER.apk"
           cp "$APK" /tmp/mirror/dustgo.apk
           python3 - "$VER" "$APK" <<'PYEOF'
-          import hashlib, json, os, sys
+          import hashlib, json, sys
           ver, apk = sys.argv[1], sys.argv[2]
           data = open(apk, 'rb').read()
           json.dump({"version": ver, "size": len(data),
@@ -56,10 +101,12 @@ jobs:
           git config user.name "dustgo-ci"; git config user.email "ci@dustgo.local"
           git add "dustgo-$VER.apk" dustgo.apk index.json
           git commit -qm "DustGo $VER update mirror"
-          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:mirror
-          curl -s "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@mirror/index.json" || true
-          curl -s "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@mirror/dustgo-$VER.apk" || true
-          curl -s "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@mirror/dustgo.apk" || true
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $AUTH" \
+            push -f "https://github.com/${GITHUB_REPOSITORY}.git" HEAD:mirror
+          curl -fsS --max-time 20 "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@mirror/index.json" || true
+          curl -fsS --max-time 20 "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@mirror/dustgo-$VER.apk" || true
+          curl -fsS --max-time 20 "https://purge.jsdelivr.net/gh/${GITHUB_REPOSITORY}@mirror/dustgo.apk" || true
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/v')
         with:
@@ -67,7 +114,10 @@ jobs:
           body: |
             DustGo ${{ github.ref_name }}：谷歌框架助手，最低安卓 12。
 
-            - 开源应用下载动态确认最新正式版，未能确认时明示；安装前复验校验
+            - 谷歌三件套自动检测、直连下载更新，装完回来自动检测
+            - 华为鸿蒙方案弹窗：GBox 首选、GSpace 备选，均可直连下载
+            - 关于页「我们的开源应用」弹窗：DustOra、DustSkip 应用内下载，下载时动态确认最新正式版，未能确认时明示；安装前复验包名与签名
+            - 应用内更新：打开自动查新版，下载后校验大小与 SHA-256 再安装
       - name: Remove temporary keystore
         if: always()
         run: rm -f /tmp/dustgo.jks

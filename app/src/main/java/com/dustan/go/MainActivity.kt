@@ -41,20 +41,26 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
+import java.util.Locale
 import javax.net.ssl.SSLException
 
 private val Ink = Color(0xFF22303F); private val Sub = Color(0xFF4A5D72)
 private val Glass = Color(0x8CFFFFFF); private val Green = Color(0xFF15803D)
 private val Amber = Color(0xFFB45309); private val Red = Color(0xFFC22F2F); private val Blue = Color(0xFF2563EB)
 const val SITE = "https://dustan.lovable.app"
-const val CONNECT_TEXT = "测一下能不能连上谷歌。连不上，去领取免费订阅，开启后再测。"
+const val CONNECT_TEXT = "测一下能不能连上谷歌。连不上，去领取免费订阅，开启后再测。两个地址同时测，最多约 12 秒，可随时取消。"
 const val HUAWEI_TEXT = """华为鸿蒙 4.x 及以下机型请勿直接安装三件套，装了也用不了。
 1. 点下面「下载 GBox」（首选，无广告）或「下载 GSpace」（备选，有广告），下载后按提示安装。
 2. 安装后打开 GBox，在里面添加 Play 商店等谷歌应用。
@@ -68,10 +74,19 @@ class MainActivity : ComponentActivity() {
     override fun onPause() { Foreground.isForeground = false; super.onPause() }
 }
 
+/** PackageManager query; call on IO only, never during composition. */
 fun installedInfo(ctx: Context, pkg: String): InstalledInfo? = try {
     val info = ctx.packageManager.getPackageInfo(pkg, 0)
     InstalledInfo(info.versionName, info.applicationInfo?.enabled ?: true)
 } catch (e: PackageManager.NameNotFoundException) { null }
+
+/** Huawei (not Honor): home must warn and steer to GBox/GSpace, never to the three-piece set. */
+fun isHuaweiDevice(): Boolean {
+    val brand = Build.BRAND.orEmpty().lowercase(Locale.ROOT)
+    val maker = Build.MANUFACTURER.orEmpty().lowercase(Locale.ROOT)
+    if (brand.contains("honor") || maker.contains("honor")) return false
+    return brand.contains("huawei") || maker.contains("huawei")
+}
 
 @Composable fun App(vm: AppViewModel = viewModel()) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -84,24 +99,38 @@ fun installedInfo(ctx: Context, pkg: String): InstalledInfo? = try {
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
+    // Foreground periodic refresh: an external install finishing while the app stays
+    // in front must flip cards to 已装好 without waiting for ON_RESUME / tab switch.
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(5_000)
+            if (Foreground.isForeground) refresh++
+        }
+    }
     val sdk = Build.VERSION.SDK_INT
-    val shown = COMPONENTS.take(3)
-    val results = remember(refresh, vm.entries, tab) {
-        shown.map { c -> c to evaluate(c.id, installedInfo(ctx, c.pkg), sdk,
-            pickEntry(vm.entries, c.id, sdk)?.version) }
+    // PackageManager IPC runs on IO; composition only renders the last snapshot.
+    var results by remember {
+        mutableStateOf(COMPONENTS.map { it to (Status.UNVERIFIED to "检测中…") })
+    }
+    LaunchedEffect(refresh, vm.entries) {
+        val entries = vm.entries
+        results = withContext(Dispatchers.IO) {
+            COMPONENTS.map { c -> c to evaluate(c.id, installedInfo(ctx, c.pkg), sdk,
+                pickEntry(entries, c.id, sdk)?.version) }
+        }
     }
     LaunchedEffect(results) {
-        withContext(Dispatchers.IO) {
-            cleanupInstalledCaches(ctx.cacheDir,
-                results.filter { it.second.first == Status.OK }.map { it.first.id }.toSet(), vm.busyIds())
-        }
+        val okIds = results.filter { it.second.first == Status.OK }.map { it.first.id }.toSet()
+        vm.onComponentsInstalledOk(okIds) // 已装好 clears ready/busy before any cleanup
+        val busy = vm.busyIds() // main-thread snapshot, taken before hopping to IO
+        withContext(Dispatchers.IO) { vm.cleanupStaleCaches(okIds, busy) }
     }
     Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFFDFE8F2), Color(0xFFC3D2E4), Color(0xFFAEBFD6))))) {
         Column(Modifier.fillMaxSize().padding(16.dp)) {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 when (tab) {
-                    0 -> Home(results, vm, sdk)
-                    else -> About(vm)
+                    0 -> Home(results.take(3), results.drop(3), vm, sdk)
+                    else -> About(vm, refresh)
                 }
             }
             Spacer(Modifier.height(10.dp))
@@ -109,12 +138,17 @@ fun installedInfo(ctx: Context, pkg: String): InstalledInfo? = try {
                 horizontalArrangement = Arrangement.SpaceAround) {
                 listOf("首页", "关于").forEachIndexed { i, t ->
                     val label = if (i == 1 && vm.updateInfo != null) "$t ●" else t
-                    Text(label, fontSize = 13.sp, fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Normal,
-                        color = if (i == 1 && vm.updateInfo != null && tab != i) Red else if (tab == i) Ink else Sub,
-                        modifier = Modifier.clip(RoundedCornerShape(999.dp))
-                            .background(if (tab == i) Color.White else Color.Transparent)
-                            .semantics { selected = tab == i }
-                            .clickable(role = Role.Tab) { tab = i }.padding(horizontal = 22.dp, vertical = 7.dp))
+                    Box(Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(999.dp))
+                        .background(if (tab == i) Color.White else Color.Transparent)
+                        .semantics { selected = tab == i }
+                        .clickable(role = Role.Tab) { tab = i }
+                        .padding(horizontal = 22.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center) {
+                        Text(label, fontSize = 13.sp,
+                            fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Normal,
+                            color = if (i == 1 && vm.updateInfo != null && tab != i) Red
+                                    else if (tab == i) Ink else Sub)
+                    }
                 }
             }
         }
@@ -125,11 +159,16 @@ fun installedInfo(ctx: Context, pkg: String): InstalledInfo? = try {
             onDismissRequest = { vm.dismissUpdateDialog(false) },
             title = { Text("有新版本 ${info?.version ?: ""}") },
             text = { Text("当前版本 ${BuildConfig.VERSION_NAME}，新版可在应用内直接下载安装。") },
-            confirmButton = { TextButton(onClick = { tab = 1; vm.startSelfUpdate() }) { Text("立即更新") } },
+            confirmButton = {
+                TextButton(onClick = { tab = 1; vm.startSelfUpdate() },
+                    modifier = Modifier.heightIn(min = 44.dp)) { Text("立即更新") }
+            },
             dismissButton = {
                 Row {
-                    TextButton(onClick = { vm.dismissUpdateDialog(false) }) { Text("稍后提示") }
-                    TextButton(onClick = { vm.dismissUpdateDialog(true) }) { Text("不再提示") }
+                    TextButton(onClick = { vm.dismissUpdateDialog(false) },
+                        modifier = Modifier.heightIn(min = 44.dp)) { Text("稍后提示") }
+                    TextButton(onClick = { vm.dismissUpdateDialog(true) },
+                        modifier = Modifier.heightIn(min = 44.dp)) { Text("不再提示") }
                 }
             })
     }
@@ -143,11 +182,6 @@ fun installedInfo(ctx: Context, pkg: String): InstalledInfo? = try {
     Column(Modifier.fillMaxWidth().padding(bottom = 10.dp).clip(RoundedCornerShape(18.dp))
         .background(Glass).padding(14.dp), content = content)
 }
-@Composable fun MainBtn(text: String, enabled: Boolean = true, onClick: () -> Unit) {
-    Button(onClick, Modifier.fillMaxWidth(), enabled = enabled, shape = RoundedCornerShape(999.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF4F8FC), contentColor = Ink)) {
-        Text(text, fontWeight = FontWeight.Bold) }
-}
 @Composable fun PillBtn(text: String, enabled: Boolean = true, onClick: () -> Unit) {
     Box(Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(999.dp))
         .background(if (enabled) Color(0xFFF4F8FC) else Color(0x66F4F8FC))
@@ -157,11 +191,14 @@ fun installedInfo(ctx: Context, pkg: String): InstalledInfo? = try {
     }
 }
 @Composable fun LinkText(text: String, onClick: () -> Unit) {
-    Text(text, fontSize = 13.sp, color = Blue, textDecoration = TextDecoration.Underline,
-        modifier = Modifier.clickable(role = Role.Button, onClick = onClick).padding(vertical = 2.dp))
+    Box(Modifier.heightIn(min = 44.dp).clickable(role = Role.Button, onClick = onClick)
+        .padding(vertical = 4.dp), contentAlignment = Alignment.CenterStart) {
+        Text(text, fontSize = 13.sp, color = Blue, textDecoration = TextDecoration.Underline)
+    }
 }
 @Composable fun ListRow(title: String, subtitle: String, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(bottom = 10.dp).clip(RoundedCornerShape(18.dp))
+    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(bottom = 10.dp)
+        .clip(RoundedCornerShape(18.dp))
         .background(Glass).clickable(role = Role.Button, onClick = onClick).padding(14.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
@@ -175,66 +212,107 @@ fun statusColor(s: Status) = when (s) {
     Status.OK -> Green; Status.OUTDATED, Status.MISMATCH, Status.UNKNOWN, Status.UNVERIFIED -> Amber
     Status.MISSING, Status.DISABLED -> Red }
 
-fun sizeText(bytes: Long): String =
-    if (bytes >= 1024L * 1024) "${bytes / (1024 * 1024)} MB" else "${bytes / 1024} KB"
+fun sizeText(bytes: Long): String = when {
+    bytes >= 1024L * 1024 -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024))
+    bytes >= 1024 -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+    else -> "$bytes B"
+}
 
-@Composable fun Home(results: List<Pair<ComponentDef, Pair<Status, String>>>, vm: AppViewModel, sdk: Int) {
+/** Download-button + status-line block shared by home cards and the Huawei dialog. */
+@Composable fun ComponentDownload(c: ComponentDef, st: Pair<Status, String>, vm: AppViewModel,
+                                sdk: Int, huaweiBlocked: Boolean = false,
+                                downloadLabel: String? = null) {
+    val dl = vm.downloads[c.id] ?: DlState()
+    val entry = pickEntry(vm.entries, c.id, sdk)
+    val installedOk = st.first == Status.OK
+    LaunchedEffect(dl.msg, dl.busy, dl.readyApk) {
+        if (dl.msg.isNotEmpty() && !dl.busy && dl.readyApk == null && !dl.installOpened) {
+            delay(10_000); vm.clearDownloadMsg(c.id, dl.msg)
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(c.name, fontWeight = FontWeight.Bold, color = Ink, modifier = Modifier.weight(1f))
+        when {
+            // 已装好 beats ready/busy: never offer 继续安装 over a good install.
+            installedOk -> Text("✓ 已装好", color = Green,
+                fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            dl.busy -> PillBtn("取消下载") { vm.cancelDownload(c.id) }
+            huaweiBlocked -> Text("华为机型不适用", color = Amber,
+                fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            dl.readyApk != null -> PillBtn("继续安装") { vm.installReady(c.id) }
+            shouldShowDownload(st.first) -> PillBtn(
+                downloadLabel ?: if (st.first == Status.MISSING) "下载" else "更新",
+                enabled = vm.configState != ConfigState.LOADING) {
+                when (vm.configState) {
+                    ConfigState.FAILED -> vm.loadConfig()
+                    ConfigState.LOADING -> {}
+                    ConfigState.OK ->
+                        if (entry == null || entry.chunks.isEmpty())
+                            vm.setDownloadMsg(c.id, "安装包清单还没更新好，请稍后再试。")
+                        else vm.startDownload(entry)
+                }
+            }
+            else -> Text(st.second, color = statusColor(st.first),
+                fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        }
+    }
+    Text(c.desc, fontSize = 12.sp, color = Sub)
+    // Status copy must match the button actually shown.
+    if (!installedOk && st.first != Status.DISABLED) {
+        val suffix = when {
+            huaweiBlocked -> " · 华为机型请走下方 GBox 方案，不要直接装"
+            !shouldShowDownload(st.first) -> ""
+            vm.configState == ConfigState.LOADING -> " · 清单读取中"
+            vm.configState == ConfigState.FAILED -> " · 清单读取失败，点按钮重试"
+            entry == null || entry.chunks.isEmpty() -> " · 清单还没更新好"
+            else -> " · 可直接下载 · ${sizeText(entry.size)}"
+        }
+        Text(st.second + suffix, fontSize = 12.sp, color = statusColor(st.first))
+    }
+    if (st.first == Status.DISABLED)
+        Text("已停用不用重新下载，请到手机「设置 → 应用」里找到它并开启。",
+            fontSize = 12.sp, color = Sub)
+    if (!installedOk && dl.installOpened)
+        Text("如果刚才安装没成功（提示签名冲突或版本过低），请先卸载旧版再点下载安装。",
+            fontSize = 12.sp, color = Amber)
+    // Stale messages disappear once installed OK; busy/ready messages stay relevant.
+    if (!installedOk && dl.msg.isNotEmpty()) Text(dl.msg, fontSize = 12.sp, color = Sub)
+    if (!installedOk && dl.busy) {
+        Spacer(Modifier.height(8.dp))
+        LinearProgressIndicator(progress = { dl.fraction }, modifier = Modifier.fillMaxWidth())
+    }
+    if (!installedOk && vm.configState == ConfigState.FAILED && shouldShowDownload(st.first))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("清单读取失败", fontSize = 13.sp, color = Red)
+            Spacer(Modifier.width(10.dp))
+            PillBtn("重试") { vm.loadConfig() }
+        }
+    if (!installedOk && vm.configState == ConfigState.LOADING && shouldShowDownload(st.first))
+        Text("清单正在读取", fontSize = 13.sp, color = Sub)
+}
+
+@Composable fun Home(results: List<Pair<ComponentDef, Pair<Status, String>>>,
+                  huaweiResults: List<Pair<ComponentDef, Pair<Status, String>>>,
+                  vm: AppViewModel, sdk: Int) {
     val ctx = LocalContext.current
-    var msg by remember { mutableStateOf("") }
-    var showHuawei by remember { mutableStateOf(false) }
-    Title("谷歌框架", "三件套直链下载，点下载即可安装")
+    var msg by rememberSaveable { mutableStateOf("") }
+    var showHuawei by rememberSaveable { mutableStateOf(false) } // survives rotation
+    val huawei = remember { isHuaweiDevice() }
+    LaunchedEffect(msg) { if (msg.isNotEmpty()) { delay(8_000); msg = "" } } // no stale msg
+    Title("谷歌框架", if (huawei) "检测到华为手机，请走 GBox 方案，不要直接装三件套"
+                     else "三件套直链下载，点下载即可安装")
+    if (huawei)
+        Card {
+            Text("华为鸿蒙机型直接安装三件套装了也用不了，请用 GBox（首选）或 GSpace（备选）。荣耀手机除外，按下方方案里的说明开启 Google Play 服务开关即可。",
+                fontSize = 13.sp, color = Amber)
+            Spacer(Modifier.height(8.dp))
+            PillBtn("打开华为鸿蒙系统方案") { showHuawei = true }
+        }
     if (androidRelease(sdk) == 0)
         Card { Text("当前安卓版本暂未适配，服务框架包还没跟上，请稍后再试。", fontSize = 13.sp, color = Amber) }
     results.forEach { (c, st) ->
-        val dl = vm.downloads[c.id] ?: DlState()
-        val entry = pickEntry(vm.entries, c.id, sdk)
-        Card {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically) {
-                Text(c.name, fontWeight = FontWeight.Bold, color = Ink, modifier = Modifier.weight(1f))
-                when {
-                    dl.busy -> PillBtn("取消下载") { vm.cancelDownload(c.id) }
-                    dl.readyApk != null -> PillBtn("继续安装") { vm.installReady(c.id) }
-                    shouldShowDownload(st.first) -> PillBtn(
-                        if (st.first == Status.MISSING) "下载" else "更新",
-                        enabled = vm.configState != ConfigState.LOADING) {
-                        when (vm.configState) {
-                            ConfigState.FAILED -> vm.loadConfig()
-                            ConfigState.LOADING -> {}
-                            ConfigState.OK ->
-                                if (entry == null || entry.chunks.isEmpty())
-                                    vm.downloads[c.id] = DlState(msg = "安装包清单还没更新好，请稍后再试。")
-                                else vm.startDownload(entry)
-                        }
-                    }
-                    else -> Text(if (st.first == Status.OK) "✓ 已装好" else st.second,
-                        color = statusColor(st.first), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                }
-            }
-            Text(c.desc, fontSize = 12.sp, color = Sub)
-            if (st.first != Status.OK)
-                Text(st.second + if (entry != null) " · 可直接下载 · ${sizeText(entry.size)}" else " · 可直接下载",
-                    fontSize = 12.sp, color = statusColor(st.first))
-            if (st.first == Status.DISABLED)
-                Text("已停用不用重新下载，请到手机「设置 → 应用」里找到它并开启。",
-                    fontSize = 12.sp, color = Sub)
-            if (dl.installOpened && st.first != Status.OK)
-                Text("如果刚才安装没成功（提示签名冲突或版本过低），请先卸载旧版再点下载安装。",
-                    fontSize = 12.sp, color = Amber)
-            if (dl.msg.isNotEmpty()) Text(dl.msg, fontSize = 12.sp, color = Sub)
-            if (dl.busy) {
-                Spacer(Modifier.height(8.dp))
-                LinearProgressIndicator(progress = { dl.fraction }, modifier = Modifier.fillMaxWidth())
-            }
-            if (vm.configState == ConfigState.FAILED)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("清单读取失败", fontSize = 13.sp, color = Red)
-                    Spacer(Modifier.width(10.dp))
-                    PillBtn("重试") { vm.loadConfig() }
-                }
-            if (vm.configState == ConfigState.LOADING)
-                Text("清单正在读取", fontSize = 13.sp, color = Sub)
-        }
+        Card { ComponentDownload(c, st, vm, sdk, huaweiBlocked = huawei) }
     }
     ConnectTest()
     Card {
@@ -248,15 +326,19 @@ fun sizeText(bytes: Long): String =
         }
     }
     if (msg.isNotEmpty()) Card { Text(msg, fontSize = 13.sp, color = Red) }
-    Text(buildAnnotatedString {
-        append("三件套如不能正常点击下载更新，请到")
-        withStyle(SpanStyle(color = Blue, textDecoration = TextDecoration.Underline)) { append("网盘下载") }
-        append("并按顺序安装。")
-    }, fontSize = 12.sp, color = Sub,
-        modifier = Modifier.clickable(role = Role.Button) {
-            msg = openUrl(ctx, "https://wwwa.qyshare.com/s/c1rwbr") ?: "" }.padding(vertical = 3.dp))
-    Text("华为鸿蒙系统方案", fontSize = 12.sp, color = Blue,
-        modifier = Modifier.clickable(role = Role.Button) { showHuawei = true }.padding(vertical = 3.dp))
+    Box(Modifier.heightIn(min = 44.dp).clickable(role = Role.Button) {
+            msg = openUrl(ctx, "https://wwwa.qyshare.com/s/c1rwbr") ?: "" }
+        .padding(vertical = 4.dp), contentAlignment = Alignment.CenterStart) {
+        Text(buildAnnotatedString {
+            append("三件套如不能正常点击下载更新，请到")
+            withStyle(SpanStyle(color = Blue, textDecoration = TextDecoration.Underline)) { append("网盘下载") }
+            append("并按顺序安装。")
+        }, fontSize = 12.sp, color = Sub)
+    }
+    Box(Modifier.heightIn(min = 44.dp).clickable(role = Role.Button) { showHuawei = true }
+        .padding(vertical = 4.dp), contentAlignment = Alignment.CenterStart) {
+        Text("华为鸿蒙系统方案", fontSize = 12.sp, color = Blue)
+    }
     if (showHuawei) {
         AlertDialog(
             onDismissRequest = { showHuawei = false },
@@ -264,81 +346,52 @@ fun sizeText(bytes: Long): String =
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(HUAWEI_TEXT, fontSize = 13.sp, color = Ink)
                     Spacer(Modifier.height(10.dp))
-                    HUAWEI_COMPONENTS.forEach { c -> HuaweiDownload(c, vm, sdk) }
+                    huaweiResults.forEach { (c, st) -> HuaweiDownload(c, st, vm, sdk) }
                 }
             },
-            confirmButton = { TextButton(onClick = { showHuawei = false }) { Text("知道了") } })
+            confirmButton = {
+                TextButton(onClick = { showHuawei = false },
+                    modifier = Modifier.heightIn(min = 44.dp)) { Text("知道了") }
+            })
     }
 }
 
 /** One direct-download row inside the Huawei dialog; reuses the same download state as home cards. */
-@Composable fun HuaweiDownload(c: ComponentDef, vm: AppViewModel, sdk: Int) {
-    val ctx = LocalContext.current
+@Composable fun HuaweiDownload(c: ComponentDef, st: Pair<Status, String>, vm: AppViewModel, sdk: Int) {
     val entry = pickEntry(vm.entries, c.id, sdk)
-    val st = evaluate(c.id, installedInfo(ctx, c.pkg), sdk, entry?.version)
-    val dl = vm.downloads[c.id] ?: DlState()
     val label = if (c.id == "gbox") "GBox" else "GSpace"
     Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically) {
-            Text(label + if (entry != null) " · ${entry.version} · ${sizeText(entry.size)}" else "",
-                fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Ink,
-                modifier = Modifier.weight(1f))
-            when {
-                dl.busy -> PillBtn("取消下载") { vm.cancelDownload(c.id) }
-                dl.readyApk != null -> PillBtn("继续安装") { vm.installReady(c.id) }
-                shouldShowDownload(st.first) -> PillBtn(
-                    if (st.first == Status.MISSING) "下载 $label" else "更新 $label",
-                    enabled = vm.configState != ConfigState.LOADING) {
-                    when (vm.configState) {
-                        ConfigState.FAILED -> vm.loadConfig()
-                        ConfigState.LOADING -> {}
-                        ConfigState.OK ->
-                            if (entry == null || entry.chunks.isEmpty())
-                                vm.downloads[c.id] = DlState(msg = "安装包清单还没更新好，请稍后再试。")
-                            else vm.startDownload(entry)
-                    }
-                }
-                else -> Text(if (st.first == Status.OK) "✓ 已装好" else st.second,
-                    color = statusColor(st.first), fontWeight = FontWeight.Bold, fontSize = 13.sp)
-            }
-        }
-        if (shouldShowDownload(st.first))
-            Text(st.second, fontSize = 12.sp, color = statusColor(st.first))
-        if (st.first == Status.DISABLED)
-            Text("已停用不用重新下载，请到手机「设置 → 应用」里找到它并开启。",
+        if (entry != null)
+            Text("$label · ${entry.version} · ${sizeText(entry.size)}",
                 fontSize = 12.sp, color = Sub)
-        if (dl.installOpened && st.first != Status.OK)
-            Text("如果刚才安装没成功（提示签名冲突或版本过低），请先卸载旧版再点下载安装。",
-                fontSize = 12.sp, color = Amber)
-        if (dl.msg.isNotEmpty()) Text(dl.msg, fontSize = 12.sp, color = Sub)
-        if (dl.busy) {
-            Spacer(Modifier.height(6.dp))
-            LinearProgressIndicator(progress = { dl.fraction }, modifier = Modifier.fillMaxWidth())
-        }
-        if (vm.configState == ConfigState.FAILED)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("清单读取失败", fontSize = 13.sp, color = Red)
-                Spacer(Modifier.width(10.dp))
-                PillBtn("重试") { vm.loadConfig() }
-            }
-        if (vm.configState == ConfigState.LOADING)
-            Text("清单正在读取", fontSize = 13.sp, color = Sub)
+        ComponentDownload(c, st, vm, sdk,
+            downloadLabel = if (st.first == Status.MISSING) "下载 $label" else "更新 $label")
     }
 }
 
 @Composable fun ConnectTest() {
     val ctx = LocalContext.current
-    var msg by remember { mutableStateOf("") }; var busy by remember { mutableStateOf(false) }
-    var linkMsg by remember { mutableStateOf("") }
+    var msg by rememberSaveable { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var linkMsg by rememberSaveable { mutableStateOf("") }
+    var gen by remember { mutableIntStateOf(0) } // stale results never overwrite newer state
+    var job by remember { mutableStateOf<Job?>(null) }
+    var tracker by remember { mutableStateOf<ConnTracker<HttpURLConnection>?>(null) }
     val scope = rememberCoroutineScope()
-    DisposableEffect(Unit) { // network change clears stale result
+    LaunchedEffect(linkMsg) { if (linkMsg.isNotEmpty()) { delay(8_000); linkMsg = "" } }
+    DisposableEffect(Unit) { // network change clears stale result and stops the old test
         val cm = ctx.getSystemService(ConnectivityManager::class.java)
         val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
         val cb = object : ConnectivityManager.NetworkCallback() {
             // Callbacks arrive on ConnectivityThread; Compose state writes go to main.
-            override fun onAvailable(network: Network) { mainHandler.post { msg = "" } }
-            override fun onLost(network: Network) { mainHandler.post { msg = "" } }
+            override fun onAvailable(network: Network) { mainHandler.post { stopStale() } }
+            override fun onLost(network: Network) { mainHandler.post { stopStale() } }
+            private fun stopStale() {
+                gen++; msg = ""; busy = false
+                job?.cancel(); job = null
+                val t = tracker; tracker = null
+                if (t != null) Thread { t.closeAndDisconnectAll() }.start()
+            }
         }
         runCatching { cm?.registerDefaultNetworkCallback(cb) }
         onDispose { runCatching { cm?.unregisterNetworkCallback(cb) } }
@@ -347,10 +400,23 @@ fun sizeText(bytes: Long): String =
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically) {
             Text("连通测试", fontWeight = FontWeight.Bold, color = Ink)
-            PillBtn(if (busy) "测试中…" else "开始测试") {
-                if (!busy) { busy = true
-                    scope.launch { val r = withContext(Dispatchers.IO) { testGoogle() }
-                        msg = r; busy = false } }
+            PillBtn(if (busy) "取消测试" else "开始测试") {
+                if (busy) {
+                    gen++ // invalidate the running test's result
+                    val t = tracker; tracker = null
+                    if (t != null) scope.launch(Dispatchers.IO) { t.closeAndDisconnectAll() }
+                    job?.cancel(); job = null; busy = false; msg = "已取消测试。"
+                } else {
+                    busy = true; msg = ""
+                    val myGen = ++gen
+                    val t = ConnTracker<HttpURLConnection> { it.disconnect() }
+                    tracker = t
+                    job = scope.launch {
+                        val r = try { testGoogle(t) }
+                                catch (e: CancellationException) { null }
+                        if (myGen == gen) { if (r != null) msg = r; busy = false }
+                    }
+                }
             }
         }
         Text(CONNECT_TEXT, fontSize = 12.sp, color = Sub)
@@ -361,10 +427,13 @@ fun sizeText(bytes: Long): String =
     }
 }
 
-private fun probe(url: String): Int {
+private fun probe(url: String, tracker: ConnTracker<HttpURLConnection>): Int {
     val c = URL(url).openConnection() as HttpURLConnection
+    if (!tracker.register(c)) { c.disconnect(); throw CancellationException("cancelled") }
     try {
-        c.connectTimeout = 8000; c.readTimeout = 8000; c.instanceFollowRedirects = false
+        // 6s connect + 6s read per probe, both probes in parallel: ~12s worst case,
+        // which is what CONNECT_TEXT promises.
+        c.connectTimeout = 6000; c.readTimeout = 6000; c.instanceFollowRedirects = false
         c.setRequestProperty("User-Agent", UA)
         val code = c.responseCode
         if (!playProbeOk(code)) throw IllegalStateException("HTTP $code") // measured 204, see report
@@ -372,24 +441,57 @@ private fun probe(url: String): Int {
     } finally { c.disconnect() }
 }
 
-/** Both google.com and a Play domain must answer before claiming Play can open. Total budget ~16s. */
-fun testGoogle(): String {
+/** Both google.com and a Play domain must answer before claiming Play can open. Parallel, ~12s cap. */
+suspend fun testGoogle(tracker: ConnTracker<HttpURLConnection>): String {
     val t0 = System.currentTimeMillis()
     return try {
-        probe("https://www.google.com/generate_204")
-        probe("https://play.googleapis.com/generate_204")
+        coroutineScope {
+            val a = async(Dispatchers.IO) { probe("https://www.google.com/generate_204", tracker) }
+            val b = async(Dispatchers.IO) { probe("https://play.googleapis.com/generate_204", tracker) }
+            try { a.await(); b.await() } catch (e: Exception) {
+                Thread { tracker.closeAndDisconnectAll() }.start(); throw e
+            }
+        }
         "测速通过（${System.currentTimeMillis() - t0} 毫秒），可以打开谷歌。"
-    } catch (e: UnknownHostException) { connectError("dns") }
+    } catch (e: CancellationException) { throw e }
+    catch (e: UnknownHostException) { connectError("dns") }
     catch (e: SocketTimeoutException) { connectError("timeout") }
     catch (e: SSLException) { connectError("ssl") }
     catch (e: Exception) { connectError("other") }
 }
 
-@Composable fun About(vm: AppViewModel) {
+@Composable fun About(vm: AppViewModel, refresh: Int) {
     val ctx = LocalContext.current
-    var msg by remember { mutableStateOf("") }
-    var showApps by remember { mutableStateOf(false) }
-    var appMsg by remember { mutableStateOf("") }
+    var msg by rememberSaveable { mutableStateOf("") }
+    var showApps by rememberSaveable { mutableStateOf(false) } // survives rotation
+    var appMsg by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(msg) { if (msg.isNotEmpty()) { delay(8_000); msg = "" } }
+    LaunchedEffect(appMsg) { if (appMsg.isNotEmpty()) { delay(8_000); appMsg = "" } }
+    LaunchedEffect(vm.updateMsg, vm.updateBusy, vm.updateReadyApk) {
+        if (vm.updateMsg.isNotEmpty() && !vm.updateBusy && vm.updateReadyApk == null) {
+            delay(10_000); vm.clearUpdateMsg(vm.updateMsg)
+        }
+    }
+    // Installer may only pop while this dialog is open; closing it must not leave a
+    // surprise installer behind — About shows an external hint instead (below).
+    LaunchedEffect(showApps) { vm.setOpenAppsDialogOpen(showApps) }
+    DisposableEffect(Unit) { onDispose { vm.setOpenAppsDialogOpen(false) } }
+    // Periodic/resume refresh also re-checks sibling installs on IO: 已装好 clears ready.
+    LaunchedEffect(refresh, showApps) {
+        val installed = withContext(Dispatchers.IO) {
+            OPEN_APPS.map { it to installedInfo(ctx, it.pkg)?.version }
+        }
+        installed.forEach { (app, v) -> vm.onOpenAppInstalled(app, v) }
+    }
+    val openAppHint = OPEN_APPS.firstNotNullOfOrNull { app ->
+        val dl = vm.downloads[vm.openAppKey(app)]
+        when {
+            dl?.readyApk != null -> "${app.name} 已下载好，点开继续安装"
+            dl?.busy == true -> "${app.name} 正在下载…"
+            dl?.installOpened == true -> "${app.name} 已打开系统安装"
+            else -> null
+        }
+    }
     Column(Modifier.fillMaxWidth().padding(top = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(84.dp).clip(RoundedCornerShape(20.dp)).background(Color(0xFF14181F)),
             contentAlignment = Alignment.Center) {
@@ -405,11 +507,14 @@ fun testGoogle(): String {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("版本 ${BuildConfig.VERSION_NAME}", fontSize = 13.sp, color = Sub)
             Spacer(Modifier.width(14.dp))
-            Text("检查更新", fontSize = 13.sp, color = Blue, fontWeight = FontWeight.Bold,
-                modifier = Modifier.clickable(role = Role.Button) {
-                    if (!vm.updateBusy) {
-                        if (vm.updateInfo != null) vm.startSelfUpdate() else vm.checkUpdate() }
-                }.padding(vertical = 4.dp))
+            // 检查更新 only checks (and always refreshes); downloading is the button below.
+            Box(Modifier.heightIn(min = 44.dp)
+                .then(if (!vm.updateBusy) Modifier.clickable(role = Role.Button) {
+                    vm.checkUpdate() } else Modifier)
+                .padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+                Text(if (vm.updateChecking) "检查中…" else "检查更新", fontSize = 13.sp,
+                    color = if (vm.updateBusy) Sub else Blue, fontWeight = FontWeight.Bold)
+            }
         }
         vm.updateInfo?.let {
             Text("● 有新版本 ${it.version}", color = Red, fontWeight = FontWeight.Bold, fontSize = 13.sp)
@@ -430,18 +535,18 @@ fun testGoogle(): String {
             Spacer(Modifier.height(12.dp))
             PillBtn("立即更新到 ${vm.updateInfo!!.version}") { vm.startSelfUpdate() }
         }
-        if (vm.updateDownloading) {
+        if (vm.updateDownloading || vm.updateInstalling) {
             Spacer(Modifier.height(12.dp))
-            PillBtn("取消下载") { vm.cancelSelfUpdate() }
+            PillBtn(if (vm.updateInstalling) "取消校验" else "取消下载") { vm.cancelSelfUpdate() }
         }
-        if (vm.updateReadyApk != null) {
+        if (vm.updateReadyApk != null && !vm.updateDownloading && !vm.updateInstalling) {
             Spacer(Modifier.height(12.dp))
             PillBtn("继续安装") { vm.installUpdateReady() }
         }
         Spacer(Modifier.height(18.dp))
         Card {
             Text("开源项目", fontWeight = FontWeight.Bold, color = Ink)
-            Text("DustGo 是开源软件，源代码公开在 GitHub，任何人都可以查看、学习和改进。",
+            Text("DustGo 是开源软件，源代码公开在 GitHub，任何人都可以查看、学习和改进。我们的开源应用 DustOra、DustSkip 也在下方，可直接下载。",
                 fontSize = 12.sp, color = Sub)
             Row(Modifier.padding(top = 8.dp)) {
                 PillBtn("GitHub 源代码") { msg = openUrl(ctx, "https://github.com/15482105zl-wq/DustGo") ?: "" }
@@ -450,7 +555,10 @@ fun testGoogle(): String {
             }
             Text("许可证：Apache License 2.0", fontSize = 12.sp, color = Sub)
         }
-        ListRow("我们的开源应用", "DustOra · DustSkip 免费开源") { appMsg = ""; showApps = true }
+        ListRow("我们的开源应用",
+            openAppHint ?: "DustOra · DustSkip 免费开源") { appMsg = ""; showApps = true }
+        if (openAppHint != null && !showApps)
+            Text(openAppHint, fontSize = 13.sp, color = Amber, fontWeight = FontWeight.Bold)
         ListRow("官方网站", "dustan.lovable.app") { msg = openUrl(ctx, SITE) ?: "" }
         if (msg.isNotEmpty()) Text(msg, fontSize = 13.sp, color = Red, textAlign = TextAlign.Center)
     }
@@ -511,6 +619,9 @@ fun testGoogle(): String {
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showApps = false; appMsg = "" }) { Text("关闭") } })
+            confirmButton = {
+                TextButton(onClick = { showApps = false; appMsg = "" },
+                    modifier = Modifier.heightIn(min = 44.dp)) { Text("关闭") }
+            })
     }
 }

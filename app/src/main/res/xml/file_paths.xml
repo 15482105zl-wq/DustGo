@@ -1,1 +1,6 @@
-<?xml version="1.0" encoding="utf-8"?><paths><cache-path name="pkgs" path="pkgs/" /><cache-path name="updates" path="updates/" /></paths>
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="pkgs" path="pkgs/" />
+    <cache-path name="updates" path="updates/" />
+    <cache-path name="openapps" path="openapps/" />
+</paths>
