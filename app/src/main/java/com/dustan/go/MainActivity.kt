@@ -159,6 +159,17 @@ fun installedInfo(ctx: Context, pkg: String): InstalledInfo? = try {
     Text(text, fontSize = 13.sp, color = Blue, textDecoration = TextDecoration.Underline,
         modifier = Modifier.clickable(role = Role.Button, onClick = onClick).padding(vertical = 2.dp))
 }
+@Composable fun ListRow(title: String, subtitle: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(bottom = 10.dp).clip(RoundedCornerShape(18.dp))
+        .background(Glass).clickable(role = Role.Button, onClick = onClick).padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontWeight = FontWeight.Bold, color = Ink)
+            Text(subtitle, fontSize = 12.sp, color = Sub)
+        }
+        Text("›", fontSize = 20.sp, color = Sub)
+    }
+}
 fun statusColor(s: Status) = when (s) {
     Status.OK -> Green; Status.OUTDATED, Status.MISMATCH, Status.UNKNOWN, Status.UNVERIFIED -> Amber
     Status.MISSING, Status.DISABLED -> Red }
@@ -438,8 +449,8 @@ fun testGoogle(): String {
             }
             Text("许可证：Apache License 2.0", fontSize = 12.sp, color = Sub)
         }
-        LinkText("我们的开源应用") { appMsg = ""; showApps = true }
-        LinkText("官方网站") { msg = openUrl(ctx, SITE) ?: "" }
+        ListRow("我们的开源应用", "DustOra · DustSkip 免费开源") { appMsg = ""; showApps = true }
+        ListRow("官方网站", "dustan.lovable.app") { msg = openUrl(ctx, SITE) ?: "" }
         if (msg.isNotEmpty()) Text(msg, fontSize = 13.sp, color = Red, textAlign = TextAlign.Center)
     }
     if (showApps) {
@@ -456,14 +467,24 @@ fun testGoogle(): String {
             },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    OPEN_APPS.forEachIndexed { i, app ->
-                        if (i > 0) Spacer(Modifier.height(18.dp))
-                        Text(app.name, fontWeight = FontWeight.Bold, color = Ink)
-                        Text(app.desc, fontSize = 13.sp, color = Sub)
-                        Row(Modifier.padding(top = 8.dp)) {
-                            PillBtn("下载") { appMsg = openUrl(ctx, app.downloadUrl) ?: "" }
-                            Spacer(Modifier.width(10.dp))
-                            PillBtn("源代码") { appMsg = openUrl(ctx, app.sourceUrl) ?: "" }
+                    Text("源代码在 GitHub 公开，无广告、无内购，本机不收集数据。",
+                        fontSize = 13.sp, color = Sub)
+                    OPEN_APPS.forEach { app ->
+                        Spacer(Modifier.height(12.dp))
+                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+                            .background(Glass).padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(app.name, fontWeight = FontWeight.Bold, color = Ink)
+                                Spacer(Modifier.width(8.dp))
+                                Text("开源项目", fontSize = 11.sp, color = Blue)
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(app.desc, fontSize = 13.sp, color = Sub)
+                            Row(Modifier.padding(top = 10.dp)) {
+                                PillBtn("下载") { appMsg = openUrl(ctx, app.downloadUrl) ?: "" }
+                                Spacer(Modifier.width(10.dp))
+                                PillBtn("GitHub 源码") { appMsg = openUrl(ctx, app.sourceUrl) ?: "" }
+                            }
                         }
                     }
                 }
