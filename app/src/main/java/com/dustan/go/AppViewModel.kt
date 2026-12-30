@@ -26,7 +26,8 @@ import java.net.HttpURLConnection
 object Foreground { @Volatile var isForeground = false }
 
 data class DlState(val busy: Boolean = false, val fraction: Float = 0f, val msg: String = "",
-                   val readyApk: String? = null, val installOpened: Boolean = false)
+                   val readyApk: String? = null, val installOpened: Boolean = false,
+                   val cancelled: Boolean = false)
 
 enum class ConfigState { LOADING, OK, FAILED }
 
@@ -48,6 +49,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val jobs = mutableMapOf<String, Job>()
     private val dlGuards = mutableMapOf<String, GenerationGuard>()
     private val dlGates = mutableMapOf<String, SerialGate>() // one writer per package, cancel+restart safe
+    private val dlTrackers = mutableMapOf<String, ConnTracker<HttpURLConnection>>()
+    private fun newTracker(key: String): ConnTracker<HttpURLConnection> =
+        ConnTracker<HttpURLConnection> { it.disconnect() }.also { dlTrackers[key] = it }
+    private fun disconnectTracker(key: String) {
+        val t = dlTrackers.remove(key) ?: return
+        viewModelScope.launch(Dispatchers.IO) { t.closeAndDisconnectAll() }
+    }
 
     // ---- update ----
     var updateInfo by mutableStateOf<ReleaseInfo?>(null); private set
@@ -101,7 +109,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (!guard.isCurrent(gen)) return@launch
             gate.run { // serializes even if an earlier cancelled task is still unwinding
             try {
-                val result = downloadPackage(ctx.cacheDir, entry) { f, m ->
+                var lastF = -1f; var lastMs = 0L
+                val result = downloadPackage(ctx.cacheDir, entry, newTracker(entry.id)) { f, m ->
+                    val now = System.currentTimeMillis()
+                    if (!shouldEmitProgress(lastF, lastMs, f, now)) return@downloadPackage
+                    lastF = f; lastMs = now
                     withContext(Dispatchers.Main) {
                         if (guard.isCurrent(gen))
                             downloads[entry.id] = DlState(busy = true, fraction = f, msg = m)
@@ -130,7 +142,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } catch (e: CancellationException) {
                 if (guard.isCurrent(gen))
-                    downloads[entry.id] = DlState(msg = "已取消下载，已下载的块会保留。")
+                    downloads[entry.id] = DlState(msg = "已取消下载，已下载的块会保留。", cancelled = true)
                 throw e
             }
             }
@@ -139,10 +151,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelDownload(id: String) {
         dlGuards[id]?.next() // invalidate the running task so late writes cannot revive state
+        disconnectTracker(id) // blocking socket read ignores coroutine cancellation
         jobs[id]?.cancel()
         // Reflect cancellation immediately so the user can restart at once; the new
         // task cancelAndJoins this one and the guard stops late state writes.
-        downloads[id] = DlState(msg = "已取消下载，已下载的块会保留。")
+        downloads[id] = DlState(msg = "已取消下载，已下载的块会保留。", cancelled = true)
     }
 
     fun installReady(id: String) {
@@ -159,6 +172,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startOpenAppDownload(app: OpenApp) {
         val key = openAppKey(app)
+        if (app.abi != null && app.abi !in android.os.Build.SUPPORTED_ABIS.toList()) {
+            downloads[key] = DlState(msg = "这台手机不支持 ${app.abi}，装不了 ${app.name}。"); return
+        }
+        val installed = runCatching {
+            ctx.packageManager.getPackageInfo(app.pkg, 0).versionName }.getOrNull()
+        if (installed != null && compareVersion(installed, app.version) >= 0) {
+            downloads[key] = DlState(msg = "已装 ${app.name} $installed，已是最新正式版。", cancelled = true); return
+        }
         val guard = dlGuards.getOrPut(key) { GenerationGuard() }
         val gen = guard.next()
         val old = jobs[key]
@@ -170,7 +191,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             gate.run {
             try {
                 val dst = File(File(ctx.cacheDir, "openapps"), app.id + ".apk")
-                val result = downloadSingle(dst, listOf(app.downloadUrl), app.size, label = app.name) { f, m ->
+                withContext(Dispatchers.IO) { cleanupOpenAppCache(dst.parentFile!!, dst) }
+                var lastF = -1f; var lastMs = 0L
+                val result = downloadSingle(dst, listOf(app.downloadUrl), app.size, app.sha256,
+                    label = app.name, tracker = newTracker(key)) { f, m ->
+                    val now = System.currentTimeMillis()
+                    if (!shouldEmitProgress(lastF, lastMs, f, now)) return@downloadSingle
+                    lastF = f; lastMs = now
                     withContext(Dispatchers.Main) {
                         if (guard.isCurrent(gen))
                             downloads[key] = DlState(busy = true, fraction = f, msg = m)
@@ -182,9 +209,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     is DlResult.Ready -> {
                         val info = withContext(Dispatchers.IO) { archiveInfo(ctx, result.apk) }
                         if (!guard.isCurrent(gen)) return@run
-                        if (info == null || info.first != app.pkg) {
+                        if (info == null || !verifyOpenApp(app, info.first, info.second)) {
                             result.apk.delete()
-                            downloads[key] = DlState(msg = "安装包包名对不上，已拒绝安装并清掉文件，请重新下载。")
+                            downloads[key] = DlState(msg = "安装包包名或签名对不上，已拒绝安装并清掉文件，请重新下载。")
                         } else if (Foreground.isForeground) {
                             val err = openInstaller(ctx, result.apk)
                             downloads[key] = DlState(
@@ -199,7 +226,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } catch (e: CancellationException) {
                 if (guard.isCurrent(gen))
-                    downloads[key] = DlState(msg = "已取消下载。")
+                    downloads[key] = DlState(msg = "已取消下载，已下载部分会保留续传。", cancelled = true)
                 throw e
             }
             }
@@ -209,8 +236,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun cancelOpenAppDownload(app: OpenApp) {
         val key = openAppKey(app)
         dlGuards[key]?.next()
+        disconnectTracker(key)
         jobs[key]?.cancel()
-        downloads[key] = DlState(msg = "已取消下载。")
+        downloads[key] = DlState(msg = "已取消下载，已下载部分会保留续传。", cancelled = true)
+    }
+
+    fun redownloadOpenApp(app: OpenApp) {
+        val key = openAppKey(app)
+        File(File(ctx.cacheDir, "openapps"), app.id + ".apk").delete()
+        File(File(ctx.cacheDir, "openapps"), app.id + ".apk.tmp").delete()
+        downloads[key] = DlState()
+        startOpenAppDownload(app)
     }
 
     // ---- self update ----
@@ -335,7 +371,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     updateMsg = "正在下载新版 ${cur.version}…"
                 }
                 val dst = File(File(ctx.cacheDir, "updates"), "DustGo-${cur.version}.apk")
-                when (val result = downloadSingle(dst, cur.apkUrls, cur.apkSize, cur.apkSha256) { f, m ->
+                when (val result = downloadSingle(dst, cur.apkUrls, cur.apkSize, cur.apkSha256,
+                    tracker = newTracker("selfupdate")) { f, m ->
                     withContext(Dispatchers.Main) {
                         if (updateGuard.isCurrent(gen)) { updateFraction = f; updateMsg = m }
                     } }) {
@@ -371,6 +408,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelSelfUpdate() {
         updateGuard.next() // invalidate the running task so late writes cannot revive state
+        disconnectTracker("selfupdate")
         updateJob?.cancel()
         updateDownloading = false; updateMsg = "已取消下载新版。"
     }

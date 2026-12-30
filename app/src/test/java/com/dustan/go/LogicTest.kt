@@ -333,5 +333,23 @@ class LogicTest {
         assertTrue(OPEN_APPS[1].downloadUrl.contains("/v1.7.13/"))
         assertEquals(listOf("com.dustan.dustora", "com.dustan.skipread"), OPEN_APPS.map { it.pkg })
         OPEN_APPS.forEach { assertTrue(it.size > 0) }
+        OPEN_APPS.forEach { app ->
+            assertTrue(app.sha256.matches(Regex("[0-9a-f]{64}")))
+            assertTrue(app.certSha256.isNotEmpty())
+            assertTrue(app.certSha256.all { it.matches(Regex("[0-9a-f]{64}")) })
+            assertTrue(verifyOpenApp(app, app.pkg, app.certSha256.toList()))
+            assertFalse(verifyOpenApp(app, app.pkg, listOf("0".repeat(64))))
+            assertFalse(verifyOpenApp(app, "com.example.fake", app.certSha256.toList()))
+        }
+        assertEquals("arm64-v8a", OPEN_APPS[0].abi)
+    }
+
+    @Test fun deterministicHttpAndProgressThrottle() {
+        listOf(400, 403, 404, 410).forEach { assertTrue(isDeterministicHttp(it)) }
+        listOf(200, 206, 408, 429, 500, 503).forEach { assertFalse(isDeterministicHttp(it)) }
+        assertTrue(shouldEmitProgress(-1f, 0, 0.001f, 100))
+        assertFalse(shouldEmitProgress(0.5f, 1000, 0.501f, 1100))
+        assertTrue(shouldEmitProgress(0.5f, 1000, 0.501f, 1600))
+        assertTrue(shouldEmitProgress(0.99f, 1000, 1f, 1100))
     }
 }

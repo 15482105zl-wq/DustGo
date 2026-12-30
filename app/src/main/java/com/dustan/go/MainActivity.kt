@@ -492,8 +492,11 @@ fun testGoogle(): String {
                             Row(Modifier.padding(top = 10.dp)) {
                                 when {
                                     dl.busy -> PillBtn("取消下载") { vm.cancelOpenAppDownload(app) }
-                                    dl.readyApk != null -> PillBtn("继续安装") {
-                                        vm.installReady(vm.openAppKey(app)) }
+                                    dl.readyApk != null -> {
+                                        PillBtn("继续安装") { vm.installReady(vm.openAppKey(app)) }
+                                        Spacer(Modifier.width(10.dp))
+                                        PillBtn("重新下载") { vm.redownloadOpenApp(app) }
+                                    }
                                     else -> PillBtn("下载") { appMsg = ""; vm.startOpenAppDownload(app) }
                                 }
                                 Spacer(Modifier.width(10.dp))
@@ -502,7 +505,7 @@ fun testGoogle(): String {
                             if (dl.msg.isNotEmpty()) {
                                 Spacer(Modifier.height(6.dp))
                                 Text(dl.msg, fontSize = 12.sp,
-                                    color = if (dl.busy || dl.installOpened) Sub else Red)
+                                    color = if (dl.busy || dl.installOpened || dl.cancelled) Sub else Red)
                             }
                         }
                     }

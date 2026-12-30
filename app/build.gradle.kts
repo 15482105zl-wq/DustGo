@@ -4,7 +4,7 @@ android {
     compileSdk = 34
     defaultConfig {
         applicationId = "com.dustan.go"; minSdk = 31; targetSdk = 34
-        versionCode = 10016; versionName = "1.0.16"
+        versionCode = 10017; versionName = "1.0.17"
         // Phones only: drop x86/x86_64 emulator ABIs (v1.0.6 size plan).
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }

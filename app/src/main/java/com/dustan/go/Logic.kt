@@ -21,7 +21,9 @@ val COMPONENTS = listOf(
 val HUAWEI_COMPONENTS = COMPONENTS.drop(3)
 
 data class OpenApp(val id: String, val name: String, val pkg: String, val desc: String,
-                   val downloadUrl: String, val sourceUrl: String, val size: Long)
+                   val downloadUrl: String, val sourceUrl: String, val size: Long,
+                   val sha256: String, val certSha256: Set<String>, val version: String,
+                   val abi: String? = null)
 
 /** Sibling open-source apps shown in About. Download runs in-app (progress + installer) from the direct APK link of the current formal release (boss order); copy never pins a version number. */
 val OPEN_APPS = listOf(
@@ -30,12 +32,16 @@ val OPEN_APPS = listOf(
         "开源语音输入法。按住说话转文字，本地模型识别，不联网也能用；智能整理标点，支持纠错学习。正式版，包名 com.dustan.dustora，最低安卓 9，仅限 arm64 设备。源代码公开在 GitHub，开源免费，无广告、无内购。",
         "https://github.com/15482105zl-wq/DustOra/releases/download/2.0.58/DustOra-2.0.58-arm64-v8a.apk",
         "https://github.com/15482105zl-wq/DustOra", 86849914,
+        "e211eba516f2e4768a58848a00bfee9c57b5425b863bec93b3248732ac006af1",
+        setOf("c95a5636c8092fc4e51130e6d6cf9e907e08e85590026ced3e5f5aac691bb563"), "2.0.58", "arm64-v8a",
     ),
     OpenApp(
         "dustskip", "DustSkip", "com.dustan.skipread",
         "开源工具应用。跳广告、通知朗读、来电免打扰、运营商静默，带 Dust 岛灵动岛效果，通知、来电、听歌、充电在屏幕顶部小岛显示。正式版，源代码公开在 GitHub，开源免费，无广告、无内购。",
         "https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.13/dustskip-v1.7.13.apk",
         "https://github.com/15482105zl-wq/DustSkip", 5342894,
+        "d2d8014540135a7be95dfe4025a88aa66d538de50d613543507e56a320adc2bd",
+        setOf("a33024ce21dbac49fc7c23da9f1c7d1fbde188770b3bf24be6311c056fc6770e"), "1.7.13",
     ),
 )
 
@@ -265,6 +271,18 @@ fun verifyPackage(id: String, archivePkg: String?, certSha256: List<String>): Bo
 fun verifySelfUpdate(archivePkg: String?, certSha256: List<String>, ownCertSha256: List<String>): Boolean =
     archivePkg == "com.dustan.go" && certSha256.isNotEmpty() && ownCertSha256.isNotEmpty() &&
         certSha256.map { it.lowercase() }.toSet() == ownCertSha256.map { it.lowercase() }.toSet()
+
+/** Sibling-app install gate: package name match and every signer pinned for this app. */
+fun verifyOpenApp(app: OpenApp, archivePkg: String?, certSha256: List<String>): Boolean =
+    archivePkg == app.pkg && certSha256.isNotEmpty() &&
+        certSha256.all { it.lowercase() in app.certSha256 }
+
+/** Deterministic HTTP failures never succeed on retry (except timeout / rate limit). */
+fun isDeterministicHttp(code: Int): Boolean = code in 400..499 && code != 408 && code != 429
+
+/** Progress UI throttle: emit on >=0.5% change, completion, or 500ms elapsed. */
+fun shouldEmitProgress(lastFraction: Float, lastMs: Long, fraction: Float, nowMs: Long): Boolean =
+    fraction >= 1f || kotlin.math.abs(fraction - lastFraction) >= 0.005f || nowMs - lastMs >= 500
 
 fun sha256Hex(file: File): String {
     val d = MessageDigest.getInstance("SHA-256")

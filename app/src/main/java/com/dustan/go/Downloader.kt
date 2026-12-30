@@ -34,7 +34,8 @@ object PreferredSource { @Volatile var host: String? = null }
 
 fun openConn(url: String, accept: String? = null,
              connectMs: Int = 15_000, readMs: Int = 30_000,
-             onConn: ((HttpURLConnection) -> Boolean)? = null): HttpURLConnection {
+             onConn: ((HttpURLConnection) -> Boolean)? = null,
+             headers: Map<String, String> = emptyMap()): HttpURLConnection {
     require(url.startsWith("https://")) { "non-https url rejected" }
     // Follow redirects manually (max 5) so a redirect can never downgrade to http:
     // every hop's Location must resolve to an https target or the request is refused.
@@ -44,6 +45,7 @@ fun openConn(url: String, accept: String? = null,
             connectTimeout = connectMs; readTimeout = readMs
             setRequestProperty("User-Agent", UA)
             if (accept != null) setRequestProperty("Accept", accept)
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
             instanceFollowRedirects = false
         }
         // Register before the blocking responseCode read, so a caller sweeping
@@ -116,6 +118,9 @@ private fun renameChecked(tmp: File, dst: File) {
     }
 }
 
+/** Failure that retrying cannot fix; message is user-facing. */
+class DeterministicDlException(message: String) : IOException(message)
+
 sealed class DlResult {
     data class Ready(val apk: File) : DlResult()
     data class Failed(val message: String) : DlResult()
@@ -127,6 +132,7 @@ sealed class DlResult {
  */
 suspend fun downloadPackage(
     cacheRoot: File, entry: PkgEntry,
+    tracker: ConnTracker<HttpURLConnection>? = null,
     onProgress: suspend (fraction: Float, message: String) -> Unit,
 ): DlResult = withContext(Dispatchers.IO) {
     try {
@@ -160,18 +166,23 @@ suspend fun downloadPackage(
                         onProgress(doneBytes.toFloat() / entry.size.coerceAtLeast(1),
                             "正在下载第 ${i + 1}/${entry.chunks.size} 块…")
                         val tmp = File(dir, "part$i.tmp")
-                        val c = openConn(url)
+                        val c = openConn(url, onConn = tracker?.let { t -> { conn: HttpURLConnection -> t.register(conn) } })
                         try {
                             if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
+                            var chunkGot = 0L
                             c.inputStream.use { input -> tmp.outputStream().use { out ->
                                 val buf = ByteArray(1 shl 16)
                                 while (true) { val n = input.read(buf); if (n < 0) break
+                                    chunkGot += n
+                                    if (meta.size > 0 && chunkGot > meta.size)
+                                        throw DeterministicDlException("下载数据超出预期大小，已停止。")
                                     out.write(buf, 0, n); currentCoroutineContext().ensureActive() }
                             } }
                         } finally { c.disconnect() }
                         if (!chunkValid(tmp, meta)) { tmp.delete(); throw IOException("chunk verify failed") }
                         renameChecked(tmp, f); PreferredSource.host = hostOf(url); ok = true; break
                     } catch (e: CancellationException) { throw e }
+                    catch (e: DeterministicDlException) { return@withContext DlResult.Failed(e.message!!) }
                     catch (e: Exception) { lastErr = e.message ?: "" }
                 }
                 if (ok) break
@@ -204,10 +215,17 @@ suspend fun downloadPackage(
 suspend fun downloadSingle(
     dst: File, urls: List<String>, expectedSize: Long, expectedSha256: String = "",
     label: String = "新版",
+    tracker: ConnTracker<HttpURLConnection>? = null,
     onProgress: suspend (Float, String) -> Unit,
 ): DlResult = withContext(Dispatchers.IO) {
     try {
         dst.parentFile?.mkdirs()
+        // Finished file already on disk and verified: reuse, no re-download.
+        if (dst.exists() && dst.length() > 0 &&
+            (expectedSize <= 0 || dst.length() == expectedSize) &&
+            (expectedSha256.isBlank() || sha256Hex(dst).equals(expectedSha256, true)))
+            return@withContext DlResult.Ready(dst)
+        if (dst.exists()) dst.delete()
         val free = StatFs(dst.parentFile!!.absolutePath).availableBytes
         if (expectedSize > 0 && free < expectedSize * 2) return@withContext DlResult.Failed(
             "手机存储空间不够，还差约 ${(expectedSize * 2 - free) / (1024 * 1024) + 1} MB，请清理后再下载。")
@@ -216,30 +234,50 @@ suspend fun downloadSingle(
             currentCoroutineContext().ensureActive()
             try {
                 val tmp = File(dst.parentFile, dst.name + ".tmp")
-                val c = openConn(url, if (url.contains("api.github.com")) "application/octet-stream" else null)
+                // Resume a partial tmp via Range when its size is sane; server may ignore it (200).
+                var resumeFrom = if (tmp.exists() && expectedSize > 0 && tmp.length() in 1 until expectedSize)
+                    tmp.length() else 0L
+                if (tmp.exists() && resumeFrom == 0L) tmp.delete()
+                val headers = if (resumeFrom > 0) mapOf("Range" to "bytes=$resumeFrom-") else emptyMap()
+                val c = openConn(url, if (url.contains("api.github.com")) "application/octet-stream" else null,
+                    onConn = tracker?.let { t -> { conn: HttpURLConnection -> t.register(conn) } },
+                    headers = headers)
                 try {
-                    if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
-                    var got = 0L
-                    c.inputStream.use { input -> tmp.outputStream().use { out ->
+                    val code = c.responseCode
+                    if (isDeterministicHttp(code))
+                        throw DeterministicDlException("${label}下载失败（服务器返回 $code），请稍后再试。")
+                    if (code !in 200..299) throw IOException("HTTP $code")
+                    val append = resumeFrom > 0 && code == 206
+                    if (!append) resumeFrom = 0
+                    var got = resumeFrom
+                    val cap = if (expectedSize > 0) expectedSize else 512L * 1024 * 1024
+                    c.inputStream.use { input -> java.io.FileOutputStream(tmp, append).use { out ->
                         val buf = ByteArray(1 shl 16)
                         while (true) { val n = input.read(buf); if (n < 0) break
-                            out.write(buf, 0, n); got += n; currentCoroutineContext().ensureActive()
+                            got += n
+                            if (got > cap) { tmp.delete()
+                                throw DeterministicDlException("下载数据超出预期大小，已停止。") }
+                            out.write(buf, 0, n); currentCoroutineContext().ensureActive()
                             if (expectedSize > 0) onProgress(got.toFloat() / expectedSize,
                                 "正在下载$label ${got / (1024 * 1024)} / ${expectedSize / (1024 * 1024)} MB")
                             else onProgress(0f, "正在下载$label ${got / (1024 * 1024)} MB") }
                     } }
                 } finally { c.disconnect() }
                 if (tmp.length() == 0L || (expectedSize > 0 && tmp.length() != expectedSize)) {
-                    tmp.delete(); throw IOException("size mismatch") }
+                    if (expectedSize > 0 && tmp.length() > expectedSize) tmp.delete()
+                    throw IOException("size mismatch") }
                 if (expectedSha256.isNotBlank() &&
                     !sha256Hex(tmp).equals(expectedSha256, true)) {
-                    tmp.delete(); throw IOException("sha256 mismatch") }
+                    tmp.delete()
+                    throw DeterministicDlException("${label}安装包校验没通过，已清掉坏文件，请重新下载。") }
                 renameChecked(tmp, dst); PreferredSource.host = hostOf(url)
                 return@withContext DlResult.Ready(dst)
             } catch (e: CancellationException) { throw e }
+            catch (e: DeterministicDlException) { return@withContext DlResult.Failed(e.message!!) }
             catch (e: Exception) { lastErr = e.message ?: "" }
         }
-        DlResult.Failed("${label}下载失败，请检查网络后重试。")
+        DlResult.Failed("${label}下载失败，请检查网络后重试。" +
+            if (lastErr.isNotBlank()) "（$lastErr）" else "")
     } catch (e: CancellationException) { throw e }
     catch (e: Exception) { DlResult.Failed("下载出错：${e.message ?: "未知错误"}，请重试。") }
 }
@@ -290,4 +328,13 @@ fun cleanupInstalledCaches(cacheRoot: File, okIds: Set<String>, busyIds: Set<Str
         d.isDirectory && okIds.any { id -> d.name == id || d.name.startsWith("$id-") } &&
             busyIds.none { id -> d.name == id || d.name.startsWith("$id-") }
     }?.forEach { it.deleteRecursively() }
+}
+
+/** Drop stale sibling-app cache files (older than 7 days), never the kept file or its tmp. */
+fun cleanupOpenAppCache(dir: File, keep: File, nowMs: Long = System.currentTimeMillis()) {
+    if (!dir.exists()) return
+    val keepTmp = File(dir, keep.name + ".tmp")
+    dir.listFiles()?.filter {
+        it.isFile && it != keep && it != keepTmp && nowMs - it.lastModified() > 7L * 24 * 3600 * 1000
+    }?.forEach { it.delete() }
 }
