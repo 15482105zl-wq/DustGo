@@ -376,6 +376,7 @@ fun testGoogle(): String {
 @Composable fun About(vm: AppViewModel) {
     val ctx = LocalContext.current
     var msg by remember { mutableStateOf("") }
+    var showApps by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(top = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(84.dp).clip(RoundedCornerShape(20.dp)).background(Color(0xFF14181F)),
             contentAlignment = Alignment.Center) {
@@ -436,7 +437,35 @@ fun testGoogle(): String {
             }
             Text("许可证：Apache License 2.0", fontSize = 12.sp, color = Sub)
         }
+        LinkText("我们的开源应用") { showApps = true }
         LinkText("官方网站") { msg = openUrl(ctx, SITE) ?: "" }
         if (msg.isNotEmpty()) Text(msg, fontSize = 13.sp, color = Red, textAlign = TextAlign.Center)
+    }
+    if (showApps) {
+        AlertDialog(
+            onDismissRequest = { showApps = false },
+            title = { Text("我们的开源应用") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("DustOra 输入法", fontWeight = FontWeight.Bold, color = Ink)
+                    Text("开源语音输入法。按住说话转文字，本地模型识别，不联网也能用；智能整理标点，支持纠错学习。正式版 2.0.58，包名 com.dustan.dustora，最低安卓 9。源代码公开在 GitHub，开源免费，无广告、无内购。",
+                        fontSize = 13.sp, color = Sub)
+                    Row(Modifier.padding(top = 8.dp)) {
+                        PillBtn("下载") { msg = openUrl(ctx, "https://github.com/15482105zl-wq/DustOra/releases/download/2.0.58/DustOra-2.0.58-arm64-v8a.apk") ?: "" }
+                        Spacer(Modifier.width(10.dp))
+                        PillBtn("源代码") { msg = openUrl(ctx, "https://github.com/15482105zl-wq/DustOra") ?: "" }
+                    }
+                    Spacer(Modifier.height(18.dp))
+                    Text("DustSkip", fontWeight = FontWeight.Bold, color = Ink)
+                    Text("开源工具应用。跳广告、通知朗读、来电免打扰、运营商静默，另有 Dust 岛灵动岛效果测试中。正式版 1.7.12，源代码公开在 GitHub，开源免费，无广告、无内购。",
+                        fontSize = 13.sp, color = Sub)
+                    Row(Modifier.padding(top = 8.dp)) {
+                        PillBtn("下载") { msg = openUrl(ctx, "https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.12/dustskip-v1.7.12.apk") ?: "" }
+                        Spacer(Modifier.width(10.dp))
+                        PillBtn("源代码") { msg = openUrl(ctx, "https://github.com/15482105zl-wq/DustSkip") ?: "" }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showApps = false }) { Text("关闭") } })
     }
 }

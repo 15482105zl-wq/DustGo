@@ -67,7 +67,7 @@ jobs:
           body: |
             DustGo ${{ github.ref_name }}：谷歌框架助手，最低安卓 12。
 
-            - 链接修正与稳定性改进
+            - 关于页新增「我们的开源应用」入口，介绍 DustOra 输入法与 DustSkip，附下载与源代码链接
       - name: Remove temporary keystore
         if: always()
         run: rm -f /tmp/dustgo.jks
