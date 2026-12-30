@@ -324,9 +324,12 @@ class LogicTest {
             assertTrue(app.downloadUrl.endsWith(".apk"))
             assertTrue(app.sourceUrl.startsWith("https://github.com/15482105zl-wq/"))
             assertFalse(app.desc.contains("2.0.58"))
-            assertFalse(app.desc.contains("1.7.12"))
+            assertFalse(app.desc.contains("1.7.13"))
+            assertFalse(app.desc.contains("测试中"))
         }
         assertTrue(OPEN_APPS[0].desc.contains("仅限 arm64 设备"))
         assertTrue(OPEN_APPS[1].desc.contains("运营商静默"))
+        assertTrue(OPEN_APPS[1].desc.contains("Dust 岛"))
+        assertTrue(OPEN_APPS[1].downloadUrl.contains("/v1.7.13/"))
     }
 }

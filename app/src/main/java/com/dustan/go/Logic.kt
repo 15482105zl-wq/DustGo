@@ -32,8 +32,8 @@ val OPEN_APPS = listOf(
     ),
     OpenApp(
         "DustSkip",
-        "开源工具应用。跳广告、通知朗读、来电免打扰、运营商静默，另有 Dust 岛灵动岛效果测试中。正式版，源代码公开在 GitHub，开源免费，无广告、无内购。",
-        "https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.12/dustskip-v1.7.12.apk",
+        "开源工具应用。跳广告、通知朗读、来电免打扰、运营商静默，带 Dust 岛灵动岛效果，通知、来电、听歌、充电在屏幕顶部小岛显示。正式版，源代码公开在 GitHub，开源免费，无广告、无内购。",
+        "https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.13/dustskip-v1.7.13.apk",
         "https://github.com/15482105zl-wq/DustSkip",
     ),
 )
