@@ -113,26 +113,72 @@ fun fetchTextTracked(url: String, tracker: ConnTracker<HttpURLConnection>,
 }
 
 /**
- * Fetch + parse the package config, trying each address in turn. A 200 with
- * garbage/invalid content falls through to the next address instead of sticking.
+ * Fetch + parse the package config from every address concurrently, with a
+ * tight per-address timeout (5s connect + 5s read, vs the 30s total budget):
+ * one hung address can no longer eat the whole budget while the backups wait
+ * their turn, and the first valid answer no longer wins by default — a stale
+ * jsDelivr cache must not cover a newer raw config. Once a valid config
+ * lands we wait up to 3s more for the rest, then take the newest valid
+ * result (raw wins ties); overall cap 15s. Every live connection registers
+ * with the tracker before its blocking read, so a total-timeout / exit sweep
+ * disconnects sockets instead of leaving wandering threads behind; threads
+ * still stuck after we return can start no new hop once the caller closes
+ * the tracker.
  */
 fun fetchConfig(urls: List<String>, tracker: ConnTracker<HttpURLConnection>,
                 maxBytes: Long = MAX_TEXT_BYTES): List<PkgEntry> {
-    var last: Exception? = null
-    for (u in orderUrls(urls, PreferredSource.host)) try {
-        // Every live connection (redirect hops included) registers with the
-        // tracker before its blocking read, so a total-timeout / exit sweep
-        // disconnects the socket instead of leaving a wandering thread behind.
-        val c = openConn(u, tracker)
-        try {
-            if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
-            val entries = parseConfig(readConnText(c, maxBytes))
-            if (!isValidConfig(entries)) throw IOException("invalid config from $u")
-            PreferredSource.host = hostOf(u)
-            return entries
-        } finally { c.disconnect(); tracker.unregister(c) }
-    } catch (e: Exception) { last = e }
-    throw last ?: IOException("no url")
+    val ordered = orderUrls(urls, PreferredSource.host).distinct()
+    if (ordered.isEmpty()) throw IOException("no url")
+    val pool = java.util.concurrent.Executors.newFixedThreadPool(
+        minOf(ordered.size, 8)) { r -> Thread(r, "dustgo-config").apply { isDaemon = true } }
+    try {
+        val futures = ordered.map { u ->
+            pool.submit<Pair<String, List<PkgEntry>>> {
+                val c = openConn(u, tracker, connectMs = 5_000, readMs = 5_000)
+                try {
+                    if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
+                    val entries = parseConfig(readConnText(c, maxBytes))
+                    if (!isValidConfig(entries)) throw IOException("invalid config from $u")
+                    u to entries
+                } finally { c.disconnect(); tracker.unregister(c) }
+            }
+        }
+        val valid = mutableListOf<Pair<String, List<PkgEntry>>>()
+        var last: Exception? = null
+        val startMs = System.currentTimeMillis()
+        var firstValidMs = 0L
+        while (true) {
+            var pending = false
+            for (f in futures) {
+                if (!f.isDone) { pending = true; continue }
+                if (f.isCancelled) continue
+                try {
+                    val r = f.get()
+                    if (valid.none { it.first == r.first }) {
+                        valid += r
+                        if (firstValidMs == 0L) firstValidMs = System.currentTimeMillis()
+                    }
+                } catch (e: java.util.concurrent.ExecutionException) {
+                    last = e.cause as? Exception ?: e
+                } catch (e: Exception) { last = e }
+            }
+            val now = System.currentTimeMillis()
+            if (!pending) break
+            // Grace window after the first valid config for a newer one to
+            // land; hard cap so a hung address never holds the list hostage.
+            if (valid.isNotEmpty() && now - firstValidMs >= 3_000) break
+            if (now - startMs >= 15_000) break
+            Thread.sleep(50)
+        }
+        futures.forEach { it.cancel(true) }
+        if (valid.isEmpty()) throw last ?: IOException("config fetch timed out")
+        // Most authoritative source first for ties: raw over CDN caches.
+        val ranked = valid.sortedByDescending { hostOf(it.first) == "raw.githubusercontent.com" }
+        val picked = pickNewestConfig(ranked.map { it.second })
+            ?: throw last ?: IOException("no valid config")
+        PreferredSource.host = hostOf(ranked.first { it.second === picked }.first)
+        return picked
+    } finally { pool.shutdownNow() }
 }
 
 /**
@@ -192,6 +238,10 @@ class DeterministicDlException(message: String) : IOException(message)
 /** Internal signal: drop the partial and restart this address from byte zero, once. */
 private class RestartDownloadException : IOException("restart full download")
 
+/** Storage reservation could not grow back: fail the whole download, say so plainly. */
+private class StorageFullException :
+    IOException("手机存储空间不够，请清理后再下载。")
+
 sealed class DlResult {
     data class Ready(val apk: File) : DlResult()
     data class Failed(val message: String) : DlResult()
@@ -245,6 +295,18 @@ suspend fun downloadPackage(
         reservation = downloadStorage.tryAcquire(need, free)
             ?: return@withContext DlResult.Failed(
                 "手机存储空间不够（其他下载正在占用），请等其他下载完成或清理后再下载。")
+        // Every reservation change goes through here with fresh free space:
+        // shrinking is free, but growing back (bad chunk re-download after
+        // the reservation shrank) must re-check the pool against current
+        // space or concurrent downloads oversell it. Refusal fails the
+        // whole download with a plain space message, never writes anyway.
+        // No false positive: free space is queried after the bytes in
+        // question landed/were deleted, so held bytes are not charged twice.
+        fun updateReservation(target: Long) {
+            if (reservation?.update(target) {
+                    StatFs(cacheRoot.absolutePath).availableBytes } == false)
+                throw StorageFullException()
+        }
 
         var doneBytes = validBytes
         for ((i, meta) in entry.chunks.withIndex()) {
@@ -296,7 +358,7 @@ suspend fun downloadPackage(
                                         throw DeterministicDlException(lastDeterministic)
                                     }
                                     out.write(buf, 0, n); currentCoroutineContext().ensureActive()
-                                    reservation?.update(
+                                    updateReservation(
                                         (entry.size - doneBytes - chunkGot).coerceAtLeast(0) + entry.size)
                                 }
                             } }
@@ -319,6 +381,7 @@ suspend fun downloadPackage(
                         renameChecked(tmp, f, meta.size, meta.sha256, checkActive)
                         PreferredSource.host = hostOf(url); ok = true; break
                     } catch (e: CancellationException) { throw e }
+                    catch (e: StorageFullException) { throw e }
                     catch (e: DeterministicDlException) { lastDeterministic = e.message ?: "" }
                     catch (e: Exception) { lastErr = e.message ?: "" }
                 }
@@ -333,7 +396,7 @@ suspend fun downloadPackage(
                     "下载失败，请检查网络后重试（已下载的块会保留，不用从头来）。" } +
                     if (lastDeterministic.isBlank() && lastErr.isNotBlank()) "（$lastErr）" else "")
             doneBytes += meta.size
-            reservation?.update((entry.size - doneBytes).coerceAtLeast(0) + entry.size)
+            updateReservation((entry.size - doneBytes).coerceAtLeast(0) + entry.size)
             onProgress(doneBytes.toFloat() / entry.size.coerceAtLeast(1),
                 "已下载 ${doneBytes / (1024 * 1024)} / ${entry.size / (1024 * 1024)} MB")
         }
@@ -348,7 +411,7 @@ suspend fun downloadPackage(
                 File(dir, "part$i").inputStream().use { input ->
                     while (true) { checkActive(); val n = input.read(buf); if (n < 0) break
                         out.write(buf, 0, n); copied += n
-                        reservation?.update((entry.size - copied).coerceAtLeast(0)) }
+                        updateReservation((entry.size - copied).coerceAtLeast(0)) }
                 }
             }
         }
@@ -365,6 +428,7 @@ suspend fun downloadPackage(
         renameChecked(apkTmp, apk, entry.size, entry.sha256, checkActive)
         DlResult.Ready(apk)
     } catch (e: CancellationException) { throw e }
+    catch (e: StorageFullException) { DlResult.Failed(e.message ?: "手机存储空间不够，请清理后再下载。") }
     catch (e: Exception) { DlResult.Failed("下载出错：${e.message ?: "未知错误"}，请重试。") }
     finally { reservation?.release() }
 }
@@ -657,7 +721,7 @@ private fun certDigest(cert: android.content.pm.Signature): String =
         .joinToString("") { b -> "%02x".format(b) }
 
 /** Current signers only: pinned gates judge who signed this APK now. */
-private fun currentCertHashes(info: SigningInfo?): List<String> =
+fun currentCertHashes(info: SigningInfo?): List<String> =
     info?.apkContentsSigners?.map { certDigest(it) } ?: emptyList()
 
 /** Verified lineage for a single signer (rotation proof); empty for multi-signer. */
@@ -678,11 +742,13 @@ fun archiveCertInfo(ctx: Context, apk: File): CertInfo? = try {
         historyCertHashes(info.signingInfo))
 } catch (e: Exception) { null }
 
-fun ownCertInfo(ctx: Context): CertInfo = try {
-    val info = ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+fun installedCertInfo(ctx: Context, pkg: String): CertInfo = try {
+    val info = ctx.packageManager.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
     CertInfo(info.packageName, currentCertHashes(info.signingInfo),
         historyCertHashes(info.signingInfo))
 } catch (e: Exception) { CertInfo(null, emptyList(), emptyList()) }
+
+fun ownCertInfo(ctx: Context): CertInfo = installedCertInfo(ctx, ctx.packageName)
 
 /** Open system installer; returns error message or null on success. Guides unknown-source permission first. */
 fun openInstaller(ctx: Context, apk: File): String? {

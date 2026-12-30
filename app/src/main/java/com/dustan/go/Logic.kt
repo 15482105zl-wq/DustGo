@@ -90,17 +90,24 @@ fun hasPrereleaseSuffix(v: String): Boolean {
  * Brackets inside strings do not count.
  */
 fun jsonDepthOk(json: String, maxDepth: Int = 64): Boolean {
-    var depth = 0; var inStr = false; var esc = false
+    // Bracket stack, not just a counter: an extra or mismatched closing
+    // bracket is malformed on its own, never depth that later brackets
+    // could cancel out.
+    val stack = ArrayDeque<Char>()
+    var inStr = false; var esc = false
     for (ch in json) {
         if (inStr) {
             when { esc -> esc = false; ch == '\\' -> esc = true; ch == '"' -> inStr = false }
         } else when (ch) {
             '"' -> inStr = true
-            '{', '[' -> if (++depth > maxDepth) return false
-            '}', ']' -> depth--
+            '{', '[' -> { stack.addLast(ch); if (stack.size > maxDepth) return false }
+            '}', ']' -> {
+                val open = stack.removeLastOrNull() ?: return false
+                if ((ch == '}') != (open == '{')) return false
+            }
         }
     }
-    return true
+    return stack.isEmpty() && !inStr
 }
 
 /**
@@ -162,7 +169,8 @@ fun androidRelease(sdk: Int): Int = when (sdk) { 31, 32 -> 12; 33 -> 13; 34 -> 1
 
 fun leadingInt(v: String?): Int? = v?.trim()?.takeWhile { it.isDigit() }?.toIntOrNull()
 
-data class InstalledInfo(val version: String?, val enabled: Boolean)
+data class InstalledInfo(val version: String?, val enabled: Boolean,
+                         val certSha256: List<String> = emptyList())
 
 /**
  * Judge one component.
@@ -174,18 +182,27 @@ fun evaluate(id: String, installed: InstalledInfo?, sdk: Int, recommended: Strin
     if (!installed.enabled) return Status.DISABLED to "已停用，去开启"
     val v = installed.version
     if (v.isNullOrBlank()) return Status.UNKNOWN to "版本未知"
+    // 已装好 requires the pinned signer too: a same-package-name build signed
+    // by someone else is not the component we distribute, however new it is.
+    fun ok(): Pair<Status, String> {
+        val pinned = PINNED_CERTS[id]
+        return if (pinned == null || (installed.certSha256.isNotEmpty() &&
+                installed.certSha256.all { it.lowercase() in pinned }))
+            Status.OK to "已装 · $v"
+        else Status.MISMATCH to "签名对不上 · $v，建议卸载后重装"
+    }
     if (id == "gsf") {
         val built = leadingInt(v) ?: return Status.UNKNOWN to "版本未知 · $v"
         val rel = androidRelease(sdk)
         if (rel == 0) return Status.UNKNOWN to "暂未适配当前安卓版本"
         return if (built != rel) Status.MISMATCH to "版本与安卓 $rel 不匹配"
-        else Status.OK to "已装 · $v"
+        else ok()
     }
-    if (id == "gbox") return Status.OK to "已装 · $v"
+    if (id == "gbox") return ok()
     if (recommended == null) return Status.UNVERIFIED to "已装 · $v，暂时无法比对版本"
     if (compareVersion(v, recommended) < 0)
         return Status.OUTDATED to "版本偏旧 · $v，建议更新到 $recommended"
-    return Status.OK to "已装 · $v"
+    return ok()
 }
 
 /**
@@ -520,6 +537,29 @@ fun isValidConfig(entries: List<PkgEntry>): Boolean {
     return entries.all { isValidPkgEntry(it) }
 }
 
+/**
+ * Newest of several valid configs fetched concurrently: compare component
+ * versions in priority order (Play 服务 / 商店 first, then framework, then
+ * Huawei helpers); the first candidate wins ties, so callers pass the most
+ * authoritative source (GitHub raw) first and a stale CDN cache can never
+ * cover a newer raw config just by answering first.
+ */
+fun pickNewestConfig(candidates: List<List<PkgEntry>>): List<PkgEntry>? {
+    if (candidates.isEmpty()) return null
+    fun versionOf(entries: List<PkgEntry>, id: String): String =
+        entries.filter { it.id == id }
+            .maxWithOrNull { a, b -> compareVersion(a.version, b.version) }?.version ?: ""
+    val priority = listOf("gms", "vending", "gsf", "gbox", "gspace")
+    return candidates.maxWithOrNull { a, b ->
+        var d = 0
+        for (id in priority) {
+            d = compareVersion(versionOf(a, id), versionOf(b, id))
+            if (d != 0) break
+        }
+        if (d != 0) d else a.size.compareTo(b.size)
+    }
+}
+
 /** jsDelivr serves the same gh path from three hosts; expand a cdn url to all three. */
 val JSDELIVR_HOSTS = listOf("cdn.jsdelivr.net", "fastly.jsdelivr.net", "gcore.jsdelivr.net")
 fun expandJsDelivr(url: String): List<String> =
@@ -571,6 +611,10 @@ fun parseConfig(json: String): List<PkgEntry> = try {
                 androidRaw is Number && androidRaw.toDouble() % 1.0 == 0.0 -> androidRaw.toInt()
                 else -> -1 // malformed android marker: isValidConfig rejects it
             }
+            // A future-Android entry (18+) this build cannot use is skipped
+            // on its own; it must never invalidate the whole config for
+            // every current device. Malformed markers still reject.
+            if (android != null && android > 17) continue
             out += PkgEntry(id, o.optString("version").trim(), o.optLong("size"),
                 o.optString("sha256").trim().lowercase(), chunks, android)
         }

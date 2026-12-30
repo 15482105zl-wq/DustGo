@@ -10,7 +10,9 @@ import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 
 class LogicTest {
-    private fun info(v: String?, enabled: Boolean = true) = InstalledInfo(v, enabled)
+    private fun info(v: String?, enabled: Boolean = true,
+                     certs: List<String> = listOf(PINNED_CERTS["gsf"]!!.first())) =
+        InstalledInfo(v, enabled, certs)
 
     @Test fun missing() = assertEquals(Status.MISSING, evaluate("gms", null, 34, "26.44.32").first)
     @Test fun disabled() {
@@ -281,10 +283,10 @@ class LogicTest {
     }
     @Test fun huaweiInstalledStates() {
         assertEquals(Status.MISSING, evaluate("gbox", null, 34, "1.8.5.04").first)
-        assertEquals(Status.OK, evaluate("gbox", info("1.8.4.02"), 34, "1.8.5.04").first)
+        assertEquals(Status.OK, evaluate("gbox", info("1.8.4.02", certs = listOf(PINNED_CERTS["gbox"]!!.first())), 34, "1.8.5.04").first)
         assertEquals(Status.MISSING, evaluate("gspace", null, 34, "2.3.3").first)
         assertEquals(Status.OUTDATED, evaluate("gspace", info("2.3.2"), 34, "2.3.3").first)
-        assertEquals(Status.OK, evaluate("gspace", info("2.3.3"), 34, "2.3.3").first)
+        assertEquals(Status.OK, evaluate("gspace", info("2.3.3", certs = listOf(PINNED_CERTS["gspace"]!!.first())), 34, "2.3.3").first)
         assertTrue(shouldShowDownload(Status.MISSING)); assertTrue(shouldShowDownload(Status.OUTDATED))
         assertFalse(shouldShowDownload(Status.OK))
     }
@@ -597,5 +599,59 @@ class LogicTest {
         assertFalse(canStartUpdatePhase(false, true, false))
         assertFalse(canStartUpdatePhase(false, false, true))
         assertFalse(canStartUpdatePhase(true, true, true))
+    }
+
+    @Test fun review1027Fixes() {
+        // Extra / mismatched closing brackets are malformed, never cancel out.
+        assertFalse(jsonDepthOk("}"))
+        assertFalse(jsonDepthOk("{\"a\":1}}"))
+        assertFalse(jsonDepthOk("{]"))
+        assertFalse(jsonDepthOk("[}"))
+        assertFalse(jsonDepthOk("{\"a\":1"))
+        assertTrue(jsonDepthOk("{\"a\":[1,2]}"))
+        assertTrue(jsonDepthOk("{\"a\":\"}]}\"}"))
+        // Future-Android entry skipped alone; the rest of the config stands.
+        val url = "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/x/part000"
+        fun pkg(id: String, android: Int?, version: String = "1") =
+            """{"id":"$id","version":"$version","size":1,"sha256":"${"a".repeat(64)}",""" +
+            (if (android != null) """"android":$android,""" else "") +
+            """"chunks":[{"size":1,"sha256":"${"b".repeat(64)}","urls":["$url"]}]}"""
+        val cfg = parseConfig("""{"packages":[${pkg("gsf", 14)},${pkg("gsf", 18, "18")},
+            ${pkg("gms", null)},${pkg("vending", null)}]}""")
+        assertEquals(3, cfg.size)
+        assertTrue(cfg.none { (it.android ?: 0) > 17 })
+        assertTrue(isValidConfig(cfg))
+        // Newest config wins over a stale CDN copy; first (raw) wins ties.
+        fun entries(gmsVersion: String) = listOf(
+            PkgEntry("gsf", "14", 1, "a".repeat(64), emptyList(), 14),
+            PkgEntry("gms", gmsVersion, 1, "a".repeat(64), emptyList(), null),
+            PkgEntry("vending", "1", 1, "a".repeat(64), emptyList(), null))
+        val stale = entries("26.44.32"); val fresh = entries("26.50.1")
+        assertSame(fresh, pickNewestConfig(listOf(stale, fresh)))
+        assertSame(fresh, pickNewestConfig(listOf(fresh, stale)))
+        assertSame(stale, pickNewestConfig(listOf(stale, entries("26.44.32"))))
+        assertNull(pickNewestConfig(emptyList()))
+        // Reservation: grow-back needs fresh space; release really frees the pool.
+        val pool = StorageReservations()
+        val a = pool.tryAcquire(80, 100)!!
+        assertTrue(a.update(10))
+        val b = pool.tryAcquire(60, 100)!!
+        assertFalse(a.update(80) { 100L }) // bad-chunk re-download must not oversell
+        assertEquals(70L, pool.totalReserved())
+        b.release()
+        assertTrue(a.update(80) { 100L })
+        a.release(); a.release() // idempotent, no leak
+        assertEquals(0L, pool.totalReserved())
+        assertFalse(a.update(10) { 100L }) // released reservation stays dead
+        assertNotNull(pool.tryAcquire(100, 100))
+        // 已装好 requires the pinned signer.
+        val google = PINNED_CERTS["gms"]!!.first()
+        assertEquals(Status.OK, evaluate("gms", info("26.44.32", certs = listOf(google)), 34, "26.44.32").first)
+        assertEquals(Status.MISMATCH,
+            evaluate("gms", info("99.0", certs = listOf("0".repeat(64))), 34, "26.44.32").first)
+        assertEquals(Status.MISMATCH,
+            evaluate("gms", info("99.0", certs = emptyList()), 34, "26.44.32").first)
+        assertEquals(Status.MISMATCH,
+            evaluate("gsf", info("14", certs = listOf("0".repeat(64))), 34, null).first)
     }
 }

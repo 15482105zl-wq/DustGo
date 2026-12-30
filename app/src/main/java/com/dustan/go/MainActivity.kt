@@ -76,8 +76,10 @@ class MainActivity : ComponentActivity() {
 
 /** PackageManager query; call on IO only, never during composition. */
 fun installedInfo(ctx: Context, pkg: String): InstalledInfo? = try {
-    val info = ctx.packageManager.getPackageInfo(pkg, 0)
-    InstalledInfo(info.versionName, info.applicationInfo?.enabled ?: true)
+    val info = ctx.packageManager.getPackageInfo(pkg,
+        PackageManager.GET_SIGNING_CERTIFICATES)
+    InstalledInfo(info.versionName, info.applicationInfo?.enabled ?: true,
+        currentCertHashes(info.signingInfo))
 } catch (e: PackageManager.NameNotFoundException) { null }
 
 /** Huawei (not Honor): home must warn and steer to GBox/GSpace, never to the three-piece set. */
@@ -501,7 +503,12 @@ suspend fun testGoogle(tracker: ConnTracker<HttpURLConnection>): String {
     // Periodic/resume refresh also re-checks sibling installs on IO: 已装好 clears ready.
     LaunchedEffect(refresh, showApps) {
         val installed = withContext(Dispatchers.IO) {
-            OPEN_APPS.map { it to installedInfo(ctx, it.pkg)?.version }
+            // Signed installs only: a fake same-package build never clears a download.
+            OPEN_APPS.map { app ->
+                val info = installedInfo(ctx, app.pkg)
+                app to info?.version?.takeIf {
+                    verifyOpenApp(app, app.pkg, info.certSha256) }
+            }
         }
         installed.forEach { (app, v) -> vm.onOpenAppInstalled(app, v) }
     }

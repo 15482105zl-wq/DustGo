@@ -68,8 +68,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var entries by mutableStateOf<List<PkgEntry>>(emptyList()); private set
     var configState by mutableStateOf(ConfigState.LOADING); private set
     private var configJob: Job? = null
-    private var configGen = 0
-    private var configTracker: ConnTracker<HttpURLConnection>? = null
+    @Volatile private var configGen = 0
+    @Volatile private var configTracker: ConnTracker<HttpURLConnection>? = null
     val downloads = mutableStateMapOf<String, DlState>()
     private val stateLock = Any()
     private val jobs = mutableMapOf<String, Job>()
@@ -130,7 +130,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- update ----
     var updateInfo by mutableStateOf<ReleaseInfo?>(null); private set
-    private var updateInfoAtMs = 0L // 0 = restored from prefs / stale, refresh before downloading
+    @Volatile private var updateInfoAtMs = 0L // 0 = restored from prefs / stale, refresh before downloading
     var showUpdateDialog by mutableStateOf(false); private set
     var updateMsg by mutableStateOf(""); private set
     var updateChecking by mutableStateOf(false); private set
@@ -139,11 +139,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val updateBusy: Boolean get() = updateChecking || updateDownloading || updateInstalling
     var updateFraction by mutableStateOf(0f); private set
     var updateReadyApk by mutableStateOf<String?>(null); private set
-    private var updateReadySha256 = ""
-    private var updateReadyVersion = ""
+    // Read from IO cleanup as well as the main thread: volatile, never a stale copy.
+    @Volatile private var updateReadySha256 = ""
+    @Volatile private var updateReadyVersion = ""
     private var updateJob: Job? = null
     private var checkJob: Job? = null
-    private var checkGen = 0 // invalidates a check superseded by download/install
+    @Volatile private var checkGen = 0 // invalidates a check superseded by download/install
     private val updateGuard = GenerationGuard()
     private val updateGate = SerialGate() // self-update has its own lock
     private var autoCheckedThisLaunch = false
@@ -217,21 +218,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }.also { job -> job.invokeOnCompletion {
             if (configJob === job) configJob = null
-            // Every exit (timeout / success / failure / onCleared cancel) closes
-            // the tracker: no config socket outlives this load attempt.
+            // Load ended: drop the reference (a later onCleared must not
+            // chase a dead tracker) and close it — every exit (timeout /
+            // success / failure / onCleared cancel) disconnects its sockets,
+            // so no config socket outlives this load attempt.
+            if (configTracker === tracker) configTracker = null
             Thread { tracker.closeAndDisconnectAll() }.start()
         } }
     }
 
-    /** Installed version via PackageManager; always call on IO. */
-    private fun installedVersion(pkg: String): String? = try {
-        ctx.packageManager.getPackageInfo(pkg, 0).versionName
+    private fun installedInfoIo(pkg: String): InstalledInfo? = try {
+        val info = ctx.packageManager.getPackageInfo(pkg,
+            PackageManager.GET_SIGNING_CERTIFICATES)
+        InstalledInfo(info.versionName, info.applicationInfo?.enabled ?: true,
+            currentCertHashes(info.signingInfo))
     } catch (e: PackageManager.NameNotFoundException) { null }
 
-    private fun installedInfoIo(pkg: String): InstalledInfo? = try {
-        val info = ctx.packageManager.getPackageInfo(pkg, 0)
-        InstalledInfo(info.versionName, info.applicationInfo?.enabled ?: true)
-    } catch (e: PackageManager.NameNotFoundException) { null }
+    /** Installed version only when the signer is the pinned one; a fake
+     *  same-package build never counts as 已装. Call on IO. */
+    private fun installedVersionSigned(app: OpenApp): String? {
+        val info = installedInfoIo(app.pkg) ?: return null
+        return info.version?.takeIf { verifyOpenApp(app, app.pkg, info.certSha256) }
+    }
 
     /** True when component [id] is already installed OK (checked on IO) — beats ready/busy. */
     private suspend fun componentInstalledOk(id: String): Boolean {
@@ -350,7 +358,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val openApp = OPEN_APPS.firstOrNull { openAppKey(it) == id }
                 val alreadyOk = when {
                     openApp != null -> {
-                        val v = withContext(Dispatchers.IO) { installedVersion(openApp.pkg) }
+                        val v = withContext(Dispatchers.IO) { installedVersionSigned(openApp) }
                         v != null && compareVersion(v, st.readyVersion.ifBlank { openApp.version }) >= 0
                     }
                     else -> componentInstalledOk(id)
@@ -471,7 +479,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 // Installed check BEFORE publishing targetVersion: while the
                 // target is still unknown a refresh cannot cancel us and lose
                 // the fallback prompt.
-                val installed = withContext(Dispatchers.IO) { installedVersion(resolvedApp.pkg) }
+                val installed = withContext(Dispatchers.IO) { installedVersionSigned(resolvedApp) }
                 if (installed != null && compareVersion(installed, resolvedApp.version) >= 0) {
                     if (dlOf(key)?.readyApk == null) withContext(Dispatchers.IO) {
                         File(File(ctx.cacheDir, "openapps"), resolvedApp.id + ".apk").delete()
@@ -506,7 +514,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         val info = withContext(Dispatchers.IO) { archiveInfo(ctx, result.apk) }
                         if (!guard.isCurrent(gen)) return@run
                         val nowInstalled = withContext(Dispatchers.IO) {
-                            installedVersion(resolvedApp.pkg) }
+                            installedVersionSigned(resolvedApp) }
                         if (!guard.isCurrent(gen)) return@run
                         when {
                             info == null || !verifyOpenApp(resolvedApp, info.first, info.second) -> {
@@ -587,8 +595,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         cleanupInstalledCaches(ctx.cacheDir, okIds, busyIds = { busyIds() })
         val updates = File(ctx.cacheDir, "updates")
         if (updates.exists()) {
-            updates.listFiles()?.forEach { f ->
-                if (!f.isFile || !f.name.startsWith("DustGo-")) return@forEach
+            // Snapshot with mtimes; each candidate is re-checked right
+            // before deletion, so a file touched (download resumed) after
+            // the listing is never deleted from under the writer.
+            val candidates = updates.listFiles()
+                ?.filter { it.isFile && it.name.startsWith("DustGo-") }
+                ?.map { it to it.lastModified() } ?: emptyList()
+            candidates.forEach { (f, mtime) ->
+                if (!f.isFile || f.lastModified() != mtime) return@forEach
                 // Re-check live state per file, not once for the whole sweep.
                 if (updateDownloading || updateInstalling) return@forEach
                 val keepVersions = setOfNotNull(
@@ -599,6 +613,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 // A sidecar bound to a still-present tmp is never dropped alone.
                 if (f.name.endsWith(".tmp.src") &&
                     File(updates, f.name.removeSuffix(".src")).exists()) return@forEach
+                if (f.lastModified() != mtime) return@forEach // touched since listing: keep
                 f.delete()
             }
         }

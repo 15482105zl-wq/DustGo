@@ -26,8 +26,8 @@ def main(argv):
         return fail(f'invalid version {version!r}: no path separators or ".." allowed')
     android = None
     if len(argv) == 5:
-        if not argv[4].isdigit() or not 12 <= int(argv[4]) <= 30:
-            return fail(f'invalid android_release {argv[4]!r}: expected an integer in 12..30')
+        if not argv[4].isdigit() or not 12 <= int(argv[4]) <= 17:
+            return fail(f'invalid android_release {argv[4]!r}: expected an integer in 12..17 (app gate; future releases need an app update first)')
         android = int(argv[4])
     if not os.path.isfile(apk):
         return fail(f'apk not found or not a regular file: {apk}')
