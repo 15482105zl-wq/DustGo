@@ -36,7 +36,10 @@ data class DlState(val busy: Boolean = false, val fraction: Float = 0f, val msg:
                    // Version a busy download is actually fetching (dynamic latest
                    // once resolved); blank while still resolving = unknown, so a
                    // refresh finding the pinned build installed must not cancel it.
-                   val targetVersion: String = "")
+                   val targetVersion: String = "",
+                   // Fallback note that must survive a refresh clearing busy
+                   // (dynamic latest unconfirmed + pinned already installed).
+                   val note: String = "")
 
 enum class ConfigState { LOADING, OK, FAILED }
 
@@ -194,9 +197,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         configJob = viewModelScope.launch {
             // Total cap: a slow-drip source must not leave the list LOADING forever.
             // fetchConfig blocks on sockets and ignores cancellation, so it runs
-            // detached; on timeout the tracker disconnects its sockets (the thread
-            // dies at once, not on its own socket timeouts), the UI fails over to
-            // FAILED/retry, and the generation guard drops any late result.
+            // detached; on timeout the tracker disconnects its sockets. That
+            // kills a blocking read, but a thread still in DNS/connect may
+            // linger until its socket timeout — it can start no new hop (the
+            // tracker is closed) and the generation guard drops any late
+            // result, while the UI fails over to FAILED/retry at once.
             val deferred = CoroutineScope(SupervisorJob() + Dispatchers.IO)
                 .async { runCatchingNC { fetchConfig(CONFIG_URLS, tracker = tracker) } }
             val r = withTimeoutOrNull(30_000) { deferred.await() }
@@ -254,6 +259,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun startDownload(entry: PkgEntry) {
+        if (dlOf(entry.id)?.busy == true) return // extreme double-tap: one writer
         val guard = dlGuards.getOrPut(entry.id) { GenerationGuard() }
         val gen = guard.next()
         val old = jobOf(entry.id)
@@ -283,7 +289,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         if (!guard.isCurrent(gen)) return@run
                         when {
                             info == null || !verifyPackage(entry.id, info.first, info.second) -> {
-                                withContext(Dispatchers.IO) { result.apk.parentFile?.deleteRecursively() }
+                                withContext(Dispatchers.IO) {
+                                    result.apk.parentFile?.let {
+                                        safeDeleteRecursively(it, File(ctx.cacheDir, "pkgs")) } }
                                 setDl(entry.id, DlState(msg = "安装包包名或签名对不上，已拒绝安装并清掉文件，请重新下载。"))
                             }
                             // Installed (maybe externally) while downloading: 已装好 wins,
@@ -363,6 +371,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         setDl(id, DlState(msg = "安装包校验没通过或文件已不在了，请重新下载。"))
                     return@launch
                 }
+                // Verify finished after the dialog closed / app backgrounded:
+                // never pop a surprise installer, keep ready for 继续安装.
+                val openAppGate = OPEN_APPS.any { openAppKey(it) == id }
+                if (!Foreground.isForeground || (openAppGate && !openAppsDialogOpen)) {
+                    setDl(id, DlState(msg = "下载完成，点「继续安装」。",
+                        readyApk = path, readySha256 = st.readySha256,
+                        readyVersion = st.readyVersion,
+                        targetVersion = st.targetVersion, note = st.note))
+                    return@launch
+                }
                 val err = openInstaller(ctx, File(path))
                 setDl(id, DlState(msg = err ?: "已打开系统安装，装完回来自动检测。",
                     readyApk = if (err != null) path else null, installOpened = err == null,
@@ -413,11 +431,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         dlGuards[key]?.next()
         disconnectTracker(key)
         jobOf(key)?.cancel()
-        setDl(key, DlState())
+        // Keep the fallback note visible: installed == pinned while the
+        // dynamic latest could not be confirmed must not silently clear.
+        setDl(key, if (st.note.isNotBlank())
+            DlState(msg = st.note + "已装 ${app.name} $installed。", cancelled = true)
+            else DlState())
     }
 
     fun startOpenAppDownload(app: OpenApp) {
         val key = openAppKey(app)
+        if (dlOf(key)?.busy == true) return // extreme double-tap: one writer
         if (app.abi != null && app.abi !in Build.SUPPORTED_ABIS.toList()) {
             setDl(key, DlState(msg = "这台手机不支持 ${app.abi}，装不了 ${app.name}。")); return
         }
@@ -447,7 +470,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (!guard.isCurrent(gen)) return@run
                 // Target known now: refresh may only cancel if installed >= it.
                 setDl(key, DlState(busy = true, msg = fallbackNote + "准备下载…",
-                    targetVersion = resolvedApp.version))
+                    targetVersion = resolvedApp.version, note = fallbackNote))
                 val installed = withContext(Dispatchers.IO) { installedVersion(resolvedApp.pkg) }
                 if (installed != null && compareVersion(installed, resolvedApp.version) >= 0) {
                     if (dlOf(key)?.readyApk == null) withContext(Dispatchers.IO) {
@@ -470,7 +493,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     withContext(Dispatchers.Main) {
                         if (guard.isCurrent(gen))
                             setDl(key, DlState(busy = true, fraction = f, msg = fallbackNote + m,
-                                targetVersion = resolvedApp.version))
+                                targetVersion = resolvedApp.version, note = fallbackNote))
                     }
                 }
                 if (!guard.isCurrent(gen)) return@run
@@ -636,7 +659,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         updateReadyApk = null; updateReadySha256 = ""; updateReadyVersion = ""
     }
 
-    private fun applyLatest(info: ReleaseInfo, auto: Boolean) {
+    private fun applyLatest(info: ReleaseInfo, auto: Boolean, showDialog: Boolean = true) {
         prefs.edit().putLong("last_update_check", System.currentTimeMillis()).apply()
         if (compareVersion(info.version, BuildConfig.VERSION_NAME) > 0) {
             updateInfo = info; updateInfoAtMs = System.currentTimeMillis()
@@ -647,7 +670,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             prefs.edit().putString("known_latest", info.version).apply()
             val dismissed = prefs.getString("dismissed_update", "") == info.version
             if (!auto) updateMsg = "有新版本 ${info.version}（当前 ${BuildConfig.VERSION_NAME}），点「立即更新」在应用内下载安装。"
-            if (shouldShowUpdateDialog(auto, dismissed, snoozedThisLaunch)) showUpdateDialog = true
+            if (showDialog && shouldShowUpdateDialog(auto, dismissed, snoozedThisLaunch))
+                showUpdateDialog = true
         } else {
             updateInfo = null; updateInfoAtMs = 0; showUpdateDialog = false
             clearUpdateReady()
@@ -725,7 +749,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (fresh == null || fresh.apkUrls.isEmpty() ||
                         compareVersion(fresh.version, BuildConfig.VERSION_NAME) <= 0) {
                         updateDownloading = false
-                        if (fresh != null) applyLatest(fresh, auto = true)
+                        if (fresh != null) applyLatest(fresh, auto = true, showDialog = false)
                         updateMsg = if (fresh != null &&
                             compareVersion(fresh.version, BuildConfig.VERSION_NAME) <= 0)
                             "已是最新版本 ${BuildConfig.VERSION_NAME}。"
@@ -735,7 +759,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     // Highest known version wins; a lagging mirror must not downgrade us.
                     cur = if (cur.apkUrls.isNotEmpty() &&
                         compareVersion(cur.version, fresh.version) > 0) cur else fresh
-                    applyLatest(cur, auto = true); showUpdateDialog = false
+                    // Stale refresh inside a download must never re-pop a
+                    // dialog the user just dismissed.
+                    applyLatest(cur, auto = true, showDialog = false); showUpdateDialog = false
                     updateMsg = "正在下载新版 ${cur.version}…"
                 }
                 val dst = File(File(ctx.cacheDir, "updates"), "DustGo-${cur.version}.apk")
@@ -747,11 +773,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     is DlResult.Failed -> if (updateGuard.isCurrent(gen)) {
                         updateDownloading = false; updateMsg = result.message }
                     is DlResult.Ready -> {
-                        val arch = withContext(Dispatchers.IO) { archiveInfo(ctx, result.apk) }
-                        val own = withContext(Dispatchers.IO) { ownCerts(ctx) }
+                        val arch = withContext(Dispatchers.IO) { archiveCertInfo(ctx, result.apk) }
+                        val own = withContext(Dispatchers.IO) { ownCertInfo(ctx) }
                         if (!updateGuard.isCurrent(gen)) return@run
                         updateDownloading = false
-                        if (arch == null || !verifySelfUpdate(arch.first, arch.second, own)) {
+                        if (arch == null || !verifySelfUpdate(arch.pkg, arch.current,
+                                arch.history, own.current, own.history)) {
                             withContext(Dispatchers.IO) { result.apk.delete() }
                             updateMsg = "新版安装包包名或签名对不上，已拒绝安装，请稍后重试。"
                         } else if (updateInfo?.version != cur.version) {
@@ -825,8 +852,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             runCatchingNC { sha256Hex(f) }.getOrNull()))
                         false
                     else {
-                        val arch = archiveInfo(ctx, f); val own = ownCerts(ctx)
-                        arch != null && verifySelfUpdate(arch.first, arch.second, own)
+                        val arch = archiveCertInfo(ctx, f); val own = ownCertInfo(ctx)
+                        arch != null && verifySelfUpdate(arch.pkg, arch.current,
+                            arch.history, own.current, own.history)
                     }
                 }
                 if (!updateGuard.isCurrent(gen)) return@launch
@@ -839,6 +867,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (updateInfo?.version != updateReadyVersion) {
                     clearUpdateReady()
                     updateMsg = "新版安装包已过期，请重新检查更新后下载。"; return@launch
+                }
+                if (!Foreground.isForeground) {
+                    updateMsg = "新版下载完成，点「继续安装」。"; return@launch
                 }
                 val err = openInstaller(ctx, File(path))
                 updateMsg = err ?: "已打开系统安装，装完即是新版。"

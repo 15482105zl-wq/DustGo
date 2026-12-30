@@ -111,10 +111,16 @@ class LogicTest {
         assertTrue(verifyPackage("gbox", "com.gbox.android", listOf(PINNED_CERTS["gbox"]!!.first())))
     }
     @Test fun selfUpdateGate() {
-        val own = listOf("aa".repeat(32))
-        assertTrue(verifySelfUpdate("com.dustan.go", own, own))
-        assertFalse(verifySelfUpdate("com.dustan.go", listOf("bb".repeat(32)), own))
-        assertFalse(verifySelfUpdate("com.evil.go", own, own))
+        val own = listOf("aa".repeat(32)); val other = listOf("bb".repeat(32))
+        val ancestor = listOf("cc".repeat(32))
+        assertTrue(verifySelfUpdate("com.dustan.go", own, emptyList(), own))
+        // Rotated forward from us: our current key is in the archive lineage.
+        assertTrue(verifySelfUpdate("com.dustan.go", other, own + other, own))
+        // Shared ancestor only, or signed with an older key from our history: no.
+        assertFalse(verifySelfUpdate("com.dustan.go", other, ancestor + other, own, ancestor + own))
+        assertFalse(verifySelfUpdate("com.dustan.go", ancestor, ancestor, own, ancestor + own))
+        assertFalse(verifySelfUpdate("com.dustan.go", other, emptyList(), own))
+        assertFalse(verifySelfUpdate("com.evil.go", own, emptyList(), own))
     }
     @Test fun releaseParse() {
         val j = """{"tag_name":"v1.0.1","html_url":"https://github.com/15482105zl-wq/DustGo/releases/tag/v1.0.1",
@@ -490,6 +496,64 @@ class LogicTest {
         } catch (e: java.io.IOException) {
             assertTrue(e.message!!.contains("abandoned"))
         }
+    }
+
+    @Test fun audit1025LogicFixes() {
+        // Deep JSON rejected, brackets in strings ignored.
+        assertFalse(jsonDepthOk("[".repeat(200) + "]".repeat(200)))
+        assertTrue(jsonDepthOk("{\"a\":\"[{{[[\"}"))
+        assertNull(parseRelease("[".repeat(500)))
+        assertTrue(parseConfig("[".repeat(500)).isEmpty())
+        // Over-long numeric version segment keeps true order.
+        assertTrue(compareVersion("1.99999999999999999999999", "1.2") > 0)
+        assertTrue(compareVersion("1.2", "1.99999999999999999999999") < 0)
+        // Reservation update cannot grow past acquired.
+        val pool = StorageReservations()
+        val r = pool.tryAcquire(100, 1000)!!
+        r.update(500); assertEquals(100L, pool.totalReserved())
+        r.update(40); assertEquals(40L, pool.totalReserved())
+        assertNull(pool.tryAcquire(2000, 1000))
+        r.release(); assertEquals(0L, pool.totalReserved())
+        // Tracker unregister drops finished connections.
+        val gone = mutableListOf<String>()
+        val tracker = ConnTracker<String> { gone.add(it) }
+        assertTrue(tracker.register("a")); assertTrue(tracker.register("b"))
+        tracker.unregister("a"); tracker.closeAndDisconnectAll()
+        assertEquals(listOf("b"), gone)
+        // Same-version merge only merges urls claiming the primary hash.
+        val gh = ReleaseInfo("1.0.9", "", listOf("https://github.com/x"), 10, "a".repeat(64))
+        val badMirror = ReleaseInfo("1.0.9", "", listOf("https://cdn.example/bad"), 10,
+            "b".repeat(64), fromMirror = true)
+        val goodMirror = ReleaseInfo("1.0.9", "", listOf("https://cdn.example/good"), 10,
+            "a".repeat(64), fromMirror = true)
+        val picked = pickLatestRelease(listOf(badMirror, goodMirror, gh))!!
+        assertEquals("a".repeat(64), picked.apkSha256)
+        assertTrue("https://cdn.example/good" in picked.apkUrls)
+        assertFalse("https://cdn.example/bad" in picked.apkUrls)
+        // Full entry gate rejects bad chunks (downloadPackage defence).
+        fun entry(chunks: List<ChunkMeta>) =
+            PkgEntry("gms", "1", 10, "a".repeat(64), chunks, null)
+        val goodUrl = "https://cdn.jsdelivr.net/gh/15482105zl-wq/DustGo@packages/gms/part0"
+        assertTrue(isValidPkgEntry(entry(listOf(ChunkMeta(10, "b".repeat(64), listOf(goodUrl))))))
+        assertFalse(isValidPkgEntry(entry(listOf(ChunkMeta(0, "b".repeat(64), listOf(goodUrl))))))
+        assertFalse(isValidPkgEntry(entry(listOf(ChunkMeta(10, "xyz", listOf(goodUrl))))))
+        assertFalse(isValidPkgEntry(entry(listOf(ChunkMeta(10, "b".repeat(64), emptyList())))))
+        assertFalse(isValidPkgEntry(entry(emptyList())))
+    }
+
+    @Test fun safeDeleteNeverFollowsSymlink() {
+        val root = java.nio.file.Files.createTempDirectory("dustgo-safe").toFile()
+        try {
+            val outside = java.nio.file.Files.createTempDirectory("dustgo-out").toFile()
+            val victim = java.io.File(outside, "keep.txt").apply { writeText("x") }
+            val dir = java.io.File(root, "gms-old").apply { mkdirs() }
+            java.io.File(dir, "part0").writeText("y")
+            java.nio.file.Files.createSymbolicLink(
+                java.io.File(dir, "link").toPath(), outside.toPath())
+            safeDeleteRecursively(dir, root)
+            assertFalse(dir.exists()); assertTrue(victim.exists())
+            outside.deleteRecursively()
+        } finally { root.deleteRecursively() }
     }
 
     @Test fun updatePhasesAreSingleFlight() {

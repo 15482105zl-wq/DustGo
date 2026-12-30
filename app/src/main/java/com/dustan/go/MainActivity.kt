@@ -162,7 +162,9 @@ fun isHuaweiDevice(): Boolean {
             text = { Text("当前版本 ${BuildConfig.VERSION_NAME}，新版可在应用内直接下载安装。") },
             confirmButton = {
                 TextButton(onClick = { tab = 1; vm.startSelfUpdate() },
-                    modifier = Modifier.heightIn(min = 44.dp)) { Text("立即更新") }
+                    enabled = !vm.updateBusy,
+                    modifier = Modifier.heightIn(min = 44.dp)) {
+                    Text(if (vm.updateChecking) "检查中…" else "立即更新") }
             },
             dismissButton = {
                 Row {
@@ -278,18 +280,22 @@ fun sizeText(bytes: Long): String = when {
         Text("如果刚才安装没成功（提示签名冲突或版本过低），请先卸载旧版再点下载安装。",
             fontSize = 12.sp, color = Amber)
     // Stale messages disappear once installed OK; busy/ready messages stay relevant.
-    if (!installedOk && dl.msg.isNotEmpty()) Text(dl.msg, fontSize = 12.sp, color = Sub)
+    // Huawei-blocked cards never show a ready/继续安装 message that contradicts
+    // the 华为机型不适用 button state.
+    if (!installedOk && huaweiBlocked && dl.readyApk != null)
+        Text("华为机型不适用，请走下方 GBox 方案，不要直接装。", fontSize = 12.sp, color = Amber)
+    else if (!installedOk && dl.msg.isNotEmpty()) Text(dl.msg, fontSize = 12.sp, color = Sub)
     if (!installedOk && dl.busy) {
         Spacer(Modifier.height(8.dp))
         LinearProgressIndicator(progress = { dl.fraction }, modifier = Modifier.fillMaxWidth())
     }
-    if (!installedOk && vm.configState == ConfigState.FAILED && shouldShowDownload(st.first))
+    if (!installedOk && !huaweiBlocked && vm.configState == ConfigState.FAILED && shouldShowDownload(st.first))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("清单读取失败", fontSize = 13.sp, color = Red)
             Spacer(Modifier.width(10.dp))
             PillBtn("重试") { vm.loadConfig() }
         }
-    if (!installedOk && vm.configState == ConfigState.LOADING && shouldShowDownload(st.first))
+    if (!installedOk && !huaweiBlocked && vm.configState == ConfigState.LOADING && shouldShowDownload(st.first))
         Text("清单正在读取", fontSize = 13.sp, color = Sub)
 }
 
@@ -379,8 +385,10 @@ fun sizeText(bytes: Long): String = when {
     var busy by remember { mutableStateOf(false) }
     var linkMsg by rememberSaveable { mutableStateOf("") }
     var gen by remember { mutableIntStateOf(0) } // stale results never overwrite newer state
-    var job by remember { mutableStateOf<Job?>(null) }
-    var tracker by remember { mutableStateOf<ConnTracker<HttpURLConnection>?>(null) }
+    val jobState = remember { mutableStateOf<Job?>(null) }
+    val trackerState = remember { mutableStateOf<ConnTracker<HttpURLConnection>?>(null) }
+    var job by jobState
+    var tracker by trackerState
     val scope = rememberCoroutineScope()
     LaunchedEffect(linkMsg) { if (linkMsg.isNotEmpty()) { delay(8_000); linkMsg = "" } }
     DisposableEffect(Unit) { // network change clears stale result and stops the old test
@@ -398,7 +406,14 @@ fun sizeText(bytes: Long): String = when {
             }
         }
         runCatching { cm?.registerDefaultNetworkCallback(cb) }
-        onDispose { runCatching { cm?.unregisterNetworkCallback(cb) } }
+        onDispose {
+            runCatching { cm?.unregisterNetworkCallback(cb) }
+            // Leaving the page stops the probe: cancel + disconnect, never
+            // leave a socket lingering until its timeout.
+            jobState.value?.cancel(); jobState.value = null
+            val t = trackerState.value; trackerState.value = null
+            if (t != null) Thread { t.closeAndDisconnectAll() }.start()
+        }
     }
     Card {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
@@ -442,7 +457,7 @@ private fun probe(url: String, tracker: ConnTracker<HttpURLConnection>): Int {
         val code = c.responseCode
         if (!playProbeOk(code)) throw IllegalStateException("HTTP $code") // measured 204, see report
         return code
-    } finally { c.disconnect() }
+    } finally { c.disconnect(); tracker.unregister(c) }
 }
 
 /** Both google.com and a Play domain must answer before claiming Play can open. Parallel, ~12s cap. */

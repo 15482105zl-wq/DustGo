@@ -85,6 +85,25 @@ fun hasPrereleaseSuffix(v: String): Boolean {
 }
 
 /**
+ * Reject absurdly nested JSON before the recursive parser sees it: a deep
+ * nest must fall through to the next address, never StackOverflowError.
+ * Brackets inside strings do not count.
+ */
+fun jsonDepthOk(json: String, maxDepth: Int = 64): Boolean {
+    var depth = 0; var inStr = false; var esc = false
+    for (ch in json) {
+        if (inStr) {
+            when { esc -> esc = false; ch == '\\' -> esc = true; ch == '"' -> inStr = false }
+        } else when (ch) {
+            '"' -> inStr = true
+            '{', '[' -> if (++depth > maxDepth) return false
+            '}', ']' -> depth--
+        }
+    }
+    return true
+}
+
+/**
  * Resolve the newest formal release dynamically so sibling apps never lag a version
  * behind hardcoded values. Requires: tag not older than the pinned fallback, an APK
  * asset matching the app ABI (when pinned), positive size, a sha256 digest, and an
@@ -92,6 +111,7 @@ fun hasPrereleaseSuffix(v: String): Boolean {
  * back to the pinned values; signer certs stay pinned regardless of version.
  */
 fun parseOpenAppLatest(app: OpenApp, json: String): OpenApp? = try {
+    if (!jsonDepthOk(json)) null else {
     val o = JSONObject(json)
     if (o.optBoolean("draft") || o.optBoolean("prerelease")) null
     else {
@@ -122,7 +142,8 @@ fun parseOpenAppLatest(app: OpenApp, json: String): OpenApp? = try {
             found
         }
     }
-} catch (e: Exception) { null }
+    }
+} catch (e: Exception) { null } catch (e: StackOverflowError) { null }
 
 /**
  * Non-formal asset flavours, matched as whole tokens (optional trailing digits),
@@ -174,18 +195,19 @@ fun evaluate(id: String, installed: InstalledInfo?, sdk: Int, recommended: Strin
  * numeric segment; "+build" metadata is ignored.
  */
 fun compareVersion(a: String, b: String): Int {
-    fun parse(v: String): Triple<List<Long>, Int, Long> {
+    fun parse(v: String): Triple<List<java.math.BigInteger>, Int, java.math.BigInteger> {
         var s = v.trim().removePrefix("v").substringBefore('+')
         var rank = 3 // formal
-        var preNum = 0L
+        var preNum = java.math.BigInteger.ZERO
         val dash = s.indexOf('-')
         if (dash >= 0) {
             val suffix = s.substring(dash + 1).lowercase()
             s = s.substring(0, dash)
             if (suffix.isNotEmpty() && suffix.all { it.isDigit() }) {
                 // numeric build suffix: extra core segment, still formal
-                val core = s.split('.').map { it.takeWhile { c -> c.isDigit() }.toLongOrNull() ?: 0L } +
-                    (suffix.toLongOrNull() ?: 0L)
+                val core = s.split('.').map {
+                    it.takeWhile { c -> c.isDigit() }.toBigIntegerOrNull() ?: java.math.BigInteger.ZERO } +
+                    (suffix.toBigIntegerOrNull() ?: java.math.BigInteger.ZERO)
                 return Triple(core, rank, preNum)
             }
             rank = when {
@@ -195,7 +217,7 @@ fun compareVersion(a: String, b: String): Int {
                 suffix.startsWith("rc") || suffix.startsWith("pre") -> 2
                 else -> 1 // unknown suffix: treat as pre-release, never formal
             }
-            preNum = suffix.filter { it.isDigit() }.toLongOrNull() ?: 0L
+            preNum = suffix.filter { it.isDigit() }.toBigIntegerOrNull() ?: java.math.BigInteger.ZERO
         }
         val core = s.split('.').map { seg ->
             val digits = seg.takeWhile { it.isDigit() }
@@ -207,16 +229,20 @@ fun compareVersion(a: String, b: String): Int {
                     rest.startsWith("rc") || rest.startsWith("pre") -> 2
                     else -> 1
                 })
-                if (preNum == 0L) preNum = rest.filter { it.isDigit() }.toLongOrNull() ?: 0L
+                if (preNum == java.math.BigInteger.ZERO)
+                    preNum = rest.filter { it.isDigit() }.toBigIntegerOrNull() ?: java.math.BigInteger.ZERO
             }
-            digits.toLongOrNull() ?: 0L
+            // BigInteger: an over-long numeric segment keeps its true order
+            // instead of collapsing to 0 and losing to a smaller version.
+            digits.toBigIntegerOrNull() ?: java.math.BigInteger.ZERO
         }
         return Triple(core, rank, preNum)
     }
     val (pa, ra, na) = parse(a)
     val (pb, rb, nb) = parse(b)
     for (i in 0 until maxOf(pa.size, pb.size)) {
-        val d = pa.getOrElse(i) { 0L }.compareTo(pb.getOrElse(i) { 0L })
+        val d = pa.getOrElse(i) { java.math.BigInteger.ZERO }
+            .compareTo(pb.getOrElse(i) { java.math.BigInteger.ZERO })
         if (d != 0) return d
     }
     if (ra != rb) return ra - rb
@@ -261,12 +287,15 @@ class SerialGate {
 class StorageReservations {
     private val held = mutableMapOf<Reservation, Long>()
 
-    inner class Reservation internal constructor(initial: Long) {
+    inner class Reservation internal constructor(private val initial: Long) {
         @Volatile var remaining: Long = initial
             private set
         fun update(newRemaining: Long) {
             synchronized(this@StorageReservations) {
-                if (this in held) { remaining = newRemaining.coerceAtLeast(0); held[this] = remaining }
+                // A holder may only shrink: growing past the acquired amount
+                // would oversell space other downloads were promised.
+                if (this in held) {
+                    remaining = newRemaining.coerceIn(0, initial); held[this] = remaining }
             }
         }
         fun release() {
@@ -277,8 +306,9 @@ class StorageReservations {
     /** Reserve [need] future-write bytes against [freeBytes]; null when it does not fit. */
     fun tryAcquire(need: Long, freeBytes: Long): Reservation? {
         if (need <= 0) return Reservation(0).also { synchronized(this) { held[it] = 0 } }
+        if (freeBytes < 0 || need > freeBytes) return null
         synchronized(this) {
-            val others = held.values.sum()
+            val others = held.values.fold(0L) { acc, v -> if (acc > freeBytes) acc else acc + v }
             if (need > freeBytes - others) return null
             return Reservation(need).also { held[it] = need }
         }
@@ -375,6 +405,9 @@ class ConnTracker<T>(private val disconnect: (T) -> Unit) {
         return false
     }
 
+    /** Drop a finished connection so the set never grows with dead entries. */
+    fun unregister(conn: T) { synchronized(this) { conns.remove(conn) } }
+
     fun closeAndDisconnectAll() {
         val snapshot: List<T>
         synchronized(this) {
@@ -450,13 +483,7 @@ fun isAllowedChunkUrl(url: String): Boolean {
  * Anything off rejects the whole config and the caller falls to the next source,
  * so a compromised/mis-typed config can neither traverse paths nor loop re-downloads.
  */
-fun isValidConfig(entries: List<PkgEntry>): Boolean {
-    if (entries.isEmpty() || entries.size > 32) return false
-    val ids = entries.map { it.id }.toSet()
-    if (!ids.containsAll(listOf("gsf", "gms", "vending"))) return false
-    // Duplicate (id, android) rows would make pickEntry ambiguous.
-    if (entries.map { it.id to it.android }.toSet().size != entries.size) return false
-    return entries.all { e ->
+fun isValidPkgEntry(e: PkgEntry): Boolean =
         e.id in CONFIG_IDS &&
             isConfigVersion(e.version) &&
             e.size in 1..MAX_APK_SIZE &&
@@ -473,7 +500,14 @@ fun isValidConfig(entries: List<PkgEntry>): Boolean {
             } &&
             // Chunk sizes must sum exactly to the package size (overflow-safe).
             e.chunks.fold(0L) { acc, c -> if (acc > e.size) acc else acc + c.size } == e.size
-    }
+
+fun isValidConfig(entries: List<PkgEntry>): Boolean {
+    if (entries.isEmpty() || entries.size > 32) return false
+    val ids = entries.map { it.id }.toSet()
+    if (!ids.containsAll(listOf("gsf", "gms", "vending"))) return false
+    // Duplicate (id, android) rows would make pickEntry ambiguous.
+    if (entries.map { it.id to it.android }.toSet().size != entries.size) return false
+    return entries.all { isValidPkgEntry(it) }
 }
 
 /** jsDelivr serves the same gh path from three hosts; expand a cdn url to all three. */
@@ -495,6 +529,7 @@ data class PkgEntry(val id: String, val version: String, val size: Long, val sha
  * so the caller falls through to the next config address.
  */
 fun parseConfig(json: String): List<PkgEntry> = try {
+    if (!jsonDepthOk(json)) emptyList() else {
     val arr = JSONObject(json).optJSONArray("packages")
     if (arr == null || arr.length() > 64) emptyList()
     else {
@@ -531,7 +566,8 @@ fun parseConfig(json: String): List<PkgEntry> = try {
         }
         out
     }
-} catch (e: Exception) { emptyList() }
+    }
+} catch (e: Exception) { emptyList() } catch (e: StackOverflowError) { emptyList() }
 
 /** Pick the package entry for this device: gsf must carry an android field matching this release exactly. */
 fun pickEntry(entries: List<PkgEntry>, id: String, sdk: Int): PkgEntry? =
@@ -562,20 +598,22 @@ fun verifyPackage(id: String, archivePkg: String?, certSha256: List<String>): Bo
 }
 
 /**
- * Self-update gate with signing-key rotation: same package, and the archive's
- * signer lineage must intersect our own. Callers pass the full certificate
- * history (see archiveInfo/ownCerts), so an APK signed with a rotated key whose
- * verified lineage contains our current key passes, while an unrelated signer
- * never does. Explicit history lists may be passed separately as well.
+ * Self-update gate with signing-key rotation. Passes only when the archive's
+ * current signer is our current signer, or our current signer appears in the
+ * archive's verified lineage (rotated forward from us). A merely shared
+ * ancestor in both histories, or an archive signed with an older key from our
+ * own history, never passes: an old/compromised key must not install.
  */
-fun verifySelfUpdate(archivePkg: String?, certSha256: List<String>, ownCertSha256: List<String>,
-                     archiveHistory: List<String> = emptyList(),
+fun verifySelfUpdate(archivePkg: String?, archiveCurrent: List<String>,
+                     archiveHistory: List<String>, ownCurrent: List<String>,
                      ownHistory: List<String> = emptyList()): Boolean {
     if (archivePkg != "com.dustan.go") return false
-    val archive = (certSha256 + archiveHistory).map { it.lowercase() }.toSet()
-    val own = (ownCertSha256 + ownHistory).map { it.lowercase() }.toSet()
-    if (certSha256.isEmpty() || ownCertSha256.isEmpty()) return false
-    return archive.intersect(own).isNotEmpty()
+    val aCur = archiveCurrent.map { it.lowercase() }.toSet()
+    val oCur = ownCurrent.map { it.lowercase() }.toSet()
+    if (aCur.isEmpty() || oCur.isEmpty()) return false
+    if (aCur.intersect(oCur).isNotEmpty()) return true
+    val aHist = archiveHistory.map { it.lowercase() }.toSet()
+    return oCur.all { it in aHist }
 }
 
 /** Sibling-app install gate: package name match and every signer pinned for this app. */
@@ -668,6 +706,7 @@ data class ReleaseInfo(val version: String, val pageUrl: String, val apkUrls: Li
  * release's page (otherwise the canonical page is substituted).
  */
 fun parseRelease(json: String): ReleaseInfo? = try {
+    if (!jsonDepthOk(json)) null else {
     val o = JSONObject(json)
     val rawTag = o.optString("tag_name").trim()
     val tag = rawTag.removePrefix("v").trim()
@@ -696,7 +735,8 @@ fun parseRelease(json: String): ReleaseInfo? = try {
         }
         found
     }
-} catch (e: Exception) { null }
+    }
+} catch (e: Exception) { null } catch (e: StackOverflowError) { null }
 
 /**
  * Parse mirror-branch update index ({version,size,sha256,file?}); APK urls span the three
@@ -708,6 +748,7 @@ fun parseRelease(json: String): ReleaseInfo? = try {
  * silently skip download verification.
  */
 fun parseUpdateIndex(json: String): ReleaseInfo? = try {
+    if (!jsonDepthOk(json)) null else {
     val o = JSONObject(json)
     val version = o.optString("version").removePrefix("v").trim()
     val size = o.optLong("size")
@@ -723,7 +764,8 @@ fun parseUpdateIndex(json: String): ReleaseInfo? = try {
         ReleaseInfo(version, "https://github.com/15482105zl-wq/DustGo/releases/tag/v$version",
             urls, size, sha, fromMirror = true)
     }
-} catch (e: Exception) { null }
+    }
+} catch (e: Exception) { null } catch (e: StackOverflowError) { null }
 
 /**
  * Highest formal version wins. Same-version results are merged: the primary
@@ -745,7 +787,12 @@ fun pickLatestRelease(infos: List<ReleaseInfo>): ReleaseInfo? {
             .thenBy { !isSha256Hex(it.apkSha256) }
             .thenByDescending { it.apkUrls.size }
     ).first()
-    val mergedUrls = (primary.apkUrls + same.flatMap { it.apkUrls }).distinct()
+    // Merge only addresses that claim the primary hash: urls from a record
+    // with a different sha would hash-fail against the primary and waste the
+    // fallback, and must never let a wrong-hash record's bytes be trusted.
+    val mergedUrls = (primary.apkUrls + same
+        .filter { it.apkSha256.equals(primary.apkSha256, true) }
+        .flatMap { it.apkUrls }).distinct()
     return if (mergedUrls == primary.apkUrls) primary else primary.copy(apkUrls = mergedUrls)
 }
 
