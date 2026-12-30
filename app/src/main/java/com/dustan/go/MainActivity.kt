@@ -474,8 +474,8 @@ suspend fun testGoogle(tracker: ConnTracker<HttpURLConnection>): String {
     }
     // Installer may only pop while this dialog is open; closing it must not leave a
     // surprise installer behind — About shows an external hint instead (below).
-    LaunchedEffect(showApps) { vm.setOpenAppsDialogOpen(showApps) }
-    DisposableEffect(Unit) { onDispose { vm.setOpenAppsDialogOpen(false) } }
+    LaunchedEffect(showApps) { vm.onOpenAppsDialogVisibility(showApps) }
+    DisposableEffect(Unit) { onDispose { vm.onOpenAppsDialogVisibility(false) } }
     // Periodic/resume refresh also re-checks sibling installs on IO: 已装好 clears ready.
     LaunchedEffect(refresh, showApps) {
         val installed = withContext(Dispatchers.IO) {

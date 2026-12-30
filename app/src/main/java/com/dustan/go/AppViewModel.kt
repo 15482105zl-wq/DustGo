@@ -118,7 +118,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- open-source dialog visibility (installer must not pop up after it closes) ----
     var openAppsDialogOpen by mutableStateOf(false); private set
-    fun setOpenAppsDialogOpen(open: Boolean) { openAppsDialogOpen = open }
+    fun onOpenAppsDialogVisibility(open: Boolean) { openAppsDialogOpen = open }
 
     // ---- update ----
     var updateInfo by mutableStateOf<ReleaseInfo?>(null); private set
