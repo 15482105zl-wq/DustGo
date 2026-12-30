@@ -116,7 +116,6 @@ jobs:
 
             - 谷歌三件套自动检测、直连下载更新，装完回来自动检测
             - 华为鸿蒙方案弹窗：GBox 首选、GSpace 备选，均可直连下载
-            - 关于页「我们的开源应用」弹窗：DustOra、DustSkip 应用内下载，下载时动态确认最新正式版，未能确认时明示；安装前复验包名与签名
             - 应用内更新：打开自动查新版，下载后校验大小与 SHA-256 再安装
       - name: Remove temporary keystore
         if: always()
