@@ -331,5 +331,7 @@ class LogicTest {
         assertTrue(OPEN_APPS[1].desc.contains("运营商静默"))
         assertTrue(OPEN_APPS[1].desc.contains("Dust 岛"))
         assertTrue(OPEN_APPS[1].downloadUrl.contains("/v1.7.13/"))
+        assertEquals(listOf("com.dustan.dustora", "com.dustan.skipread"), OPEN_APPS.map { it.pkg })
+        OPEN_APPS.forEach { assertTrue(it.size > 0) }
     }
 }

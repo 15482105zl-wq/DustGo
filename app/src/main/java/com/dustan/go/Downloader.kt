@@ -203,13 +203,14 @@ suspend fun downloadPackage(
 /** Single-file download (self-update APK) with dual-URL fallback and progress. */
 suspend fun downloadSingle(
     dst: File, urls: List<String>, expectedSize: Long, expectedSha256: String = "",
+    label: String = "新版",
     onProgress: suspend (Float, String) -> Unit,
 ): DlResult = withContext(Dispatchers.IO) {
     try {
         dst.parentFile?.mkdirs()
         val free = StatFs(dst.parentFile!!.absolutePath).availableBytes
         if (expectedSize > 0 && free < expectedSize * 2) return@withContext DlResult.Failed(
-            "手机存储空间不够，还差约 ${(expectedSize * 2 - free) / (1024 * 1024) + 1} MB，请清理后再更新。")
+            "手机存储空间不够，还差约 ${(expectedSize * 2 - free) / (1024 * 1024) + 1} MB，请清理后再下载。")
         var lastErr = ""
         for (attempt in 1..3) for (url in orderUrls(urls, PreferredSource.host)) {
             currentCoroutineContext().ensureActive()
@@ -224,7 +225,8 @@ suspend fun downloadSingle(
                         while (true) { val n = input.read(buf); if (n < 0) break
                             out.write(buf, 0, n); got += n; currentCoroutineContext().ensureActive()
                             if (expectedSize > 0) onProgress(got.toFloat() / expectedSize,
-                                "正在下载新版 ${got / (1024 * 1024)} / ${expectedSize / (1024 * 1024)} MB") }
+                                "正在下载$label ${got / (1024 * 1024)} / ${expectedSize / (1024 * 1024)} MB")
+                            else onProgress(0f, "正在下载$label ${got / (1024 * 1024)} MB") }
                     } }
                 } finally { c.disconnect() }
                 if (tmp.length() == 0L || (expectedSize > 0 && tmp.length() != expectedSize)) {
@@ -237,7 +239,7 @@ suspend fun downloadSingle(
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { lastErr = e.message ?: "" }
         }
-        DlResult.Failed("新版下载失败，请检查网络后重试。")
+        DlResult.Failed("${label}下载失败，请检查网络后重试。")
     } catch (e: CancellationException) { throw e }
     catch (e: Exception) { DlResult.Failed("下载出错：${e.message ?: "未知错误"}，请重试。") }
 }

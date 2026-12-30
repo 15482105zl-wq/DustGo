@@ -481,10 +481,28 @@ fun testGoogle(): String {
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(app.desc, fontSize = 13.sp, color = Sub)
+                            val dl = vm.downloads[vm.openAppKey(app)] ?: DlState()
+                            if (dl.busy) {
+                                Spacer(Modifier.height(10.dp))
+                                if (dl.fraction > 0f)
+                                    LinearProgressIndicator(progress = { dl.fraction },
+                                        modifier = Modifier.fillMaxWidth())
+                                else LinearProgressIndicator(Modifier.fillMaxWidth())
+                            }
                             Row(Modifier.padding(top = 10.dp)) {
-                                PillBtn("下载") { appMsg = openUrl(ctx, app.downloadUrl) ?: "" }
+                                when {
+                                    dl.busy -> PillBtn("取消下载") { vm.cancelOpenAppDownload(app) }
+                                    dl.readyApk != null -> PillBtn("继续安装") {
+                                        vm.installReady(vm.openAppKey(app)) }
+                                    else -> PillBtn("下载") { appMsg = ""; vm.startOpenAppDownload(app) }
+                                }
                                 Spacer(Modifier.width(10.dp))
                                 PillBtn("GitHub 源码") { appMsg = openUrl(ctx, app.sourceUrl) ?: "" }
+                            }
+                            if (dl.msg.isNotEmpty()) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(dl.msg, fontSize = 12.sp,
+                                    color = if (dl.busy || dl.installOpened) Sub else Red)
                             }
                         }
                     }

@@ -20,21 +20,22 @@ val COMPONENTS = listOf(
 /** Huawei dialog direct-download entries, in display order (GBox first, GSpace backup). */
 val HUAWEI_COMPONENTS = COMPONENTS.drop(3)
 
-data class OpenApp(val name: String, val desc: String, val downloadUrl: String, val sourceUrl: String)
+data class OpenApp(val id: String, val name: String, val pkg: String, val desc: String,
+                   val downloadUrl: String, val sourceUrl: String, val size: Long)
 
-/** Sibling open-source apps shown in About. Download is a direct APK link to the current formal release (boss order); copy never pins a version number. */
+/** Sibling open-source apps shown in About. Download runs in-app (progress + installer) from the direct APK link of the current formal release (boss order); copy never pins a version number. */
 val OPEN_APPS = listOf(
     OpenApp(
-        "DustOra 输入法",
+        "dustora", "DustOra 输入法", "com.dustan.dustora",
         "开源语音输入法。按住说话转文字，本地模型识别，不联网也能用；智能整理标点，支持纠错学习。正式版，包名 com.dustan.dustora，最低安卓 9，仅限 arm64 设备。源代码公开在 GitHub，开源免费，无广告、无内购。",
         "https://github.com/15482105zl-wq/DustOra/releases/download/2.0.58/DustOra-2.0.58-arm64-v8a.apk",
-        "https://github.com/15482105zl-wq/DustOra",
+        "https://github.com/15482105zl-wq/DustOra", 86849914,
     ),
     OpenApp(
-        "DustSkip",
+        "dustskip", "DustSkip", "com.dustan.skipread",
         "开源工具应用。跳广告、通知朗读、来电免打扰、运营商静默，带 Dust 岛灵动岛效果，通知、来电、听歌、充电在屏幕顶部小岛显示。正式版，源代码公开在 GitHub，开源免费，无广告、无内购。",
         "https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.13/dustskip-v1.7.13.apk",
-        "https://github.com/15482105zl-wq/DustSkip",
+        "https://github.com/15482105zl-wq/DustSkip", 5342894,
     ),
 )
 

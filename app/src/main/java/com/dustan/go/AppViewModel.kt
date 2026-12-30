@@ -154,6 +154,65 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun busyIds(): Set<String> = jobs.filterValues { it.isActive }.keys
 
+    // ---- sibling open-source apps: in-app download, same as home cards (boss order) ----
+    fun openAppKey(app: OpenApp) = "openapp-" + app.id
+
+    fun startOpenAppDownload(app: OpenApp) {
+        val key = openAppKey(app)
+        val guard = dlGuards.getOrPut(key) { GenerationGuard() }
+        val gen = guard.next()
+        val old = jobs[key]
+        downloads[key] = DlState(busy = true, msg = "准备下载…")
+        val gate = dlGates.getOrPut(key) { SerialGate() }
+        jobs[key] = viewModelScope.launch {
+            old?.cancelAndJoin()
+            if (!guard.isCurrent(gen)) return@launch
+            gate.run {
+            try {
+                val dst = File(File(ctx.cacheDir, "openapps"), app.id + ".apk")
+                val result = downloadSingle(dst, listOf(app.downloadUrl), app.size, label = app.name) { f, m ->
+                    withContext(Dispatchers.Main) {
+                        if (guard.isCurrent(gen))
+                            downloads[key] = DlState(busy = true, fraction = f, msg = m)
+                    }
+                }
+                if (!guard.isCurrent(gen)) return@run
+                when (result) {
+                    is DlResult.Failed -> downloads[key] = DlState(msg = result.message)
+                    is DlResult.Ready -> {
+                        val info = withContext(Dispatchers.IO) { archiveInfo(ctx, result.apk) }
+                        if (!guard.isCurrent(gen)) return@run
+                        if (info == null || info.first != app.pkg) {
+                            result.apk.delete()
+                            downloads[key] = DlState(msg = "安装包包名对不上，已拒绝安装并清掉文件，请重新下载。")
+                        } else if (Foreground.isForeground) {
+                            val err = openInstaller(ctx, result.apk)
+                            downloads[key] = DlState(
+                                msg = err ?: "已打开系统安装，装完回来即可。",
+                                readyApk = if (err != null) result.apk.absolutePath else null,
+                                installOpened = err == null)
+                        } else {
+                            downloads[key] = DlState(msg = "下载完成，点「继续安装」。",
+                                readyApk = result.apk.absolutePath)
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                if (guard.isCurrent(gen))
+                    downloads[key] = DlState(msg = "已取消下载。")
+                throw e
+            }
+            }
+        }
+    }
+
+    fun cancelOpenAppDownload(app: OpenApp) {
+        val key = openAppKey(app)
+        dlGuards[key]?.next()
+        jobs[key]?.cancel()
+        downloads[key] = DlState(msg = "已取消下载。")
+    }
+
     // ---- self update ----
     private fun autoCheckUpdate() {
         if (autoCheckedThisLaunch) return; autoCheckedThisLaunch = true
