@@ -101,7 +101,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Ids whose cache must not be cleaned: downloading/verifying, or holding a ready APK.
-     *  Snapshot under lock; callers take it on the main thread before hopping to IO. */
+     *  Snapshot under lock; safe to re-read fresh from IO cleanup before each delete. */
     fun busyIds(): Set<String> = synchronized(stateLock) {
         jobs.filterValues { it.isActive }.keys +
             downloads.filterValues { it.busy || it.readyApk != null }.keys
@@ -549,9 +549,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Cache sweep beyond the three components (called on IO with a main-thread snapshot):
-     * Huawei helper packages already installed OK, stale self-update APKs (any version
-     * other than the ready/current target, never while downloading), stale sibling files.
+     * Cache sweep beyond the three components (called on IO; busy/protected sets
+     * are re-read fresh per delete inside): Huawei helper packages already
+     * installed OK, stale self-update APKs (any version other than the
+     * ready/current target, never while downloading), stale sibling files.
      */
     fun cleanupStaleCaches(okIds: Set<String>) {
         // Busy/protected sets are re-read fresh before every single delete:
@@ -656,17 +657,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Check / download / install-verify are mutually exclusive: starting a
-     * download or an install cancels any in-flight check and invalidates its
-     * result, so a late check can never change the target mid-download or let
-     * an old ready package pop the installer after a newer version was found.
-     * fetchLatest disconnects its sockets on cancellation.
+     * Check / download / install-verify are mutually exclusive and single-flight:
+     * while a check is in flight, download/install entry points refuse to start
+     * (see canStartUpdatePhase), so the check result lands first and an old
+     * package can never pop the installer after a newer version was found.
+     * Cancelling the check instead would leave the newer version undiscovered
+     * and the old package would still install — that is not a fix. checkGen
+     * remains as defence against any superseded check applying late.
      */
-    private fun cancelCheckForUpdateAction() {
-        checkGen++
-        checkJob?.cancel(); checkJob = null
-        updateChecking = false
-    }
 
     /** Check only — never starts a download. Always refreshes, even if a version is known. */
     fun checkUpdate(auto: Boolean = false) {
@@ -699,8 +697,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startSelfUpdate() {
         val info = updateInfo ?: return
-        if (updateDownloading || updateInstalling) return
-        cancelCheckForUpdateAction() // no check may run beside the download
+        if (!canStartUpdatePhase(updateChecking, updateDownloading, updateInstalling)) return
         val gen = updateGuard.next()
         val old = updateJob
         // Old ready must not cross with the new download: clear it before starting so
@@ -807,8 +804,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun installUpdateReady() {
         val path = updateReadyApk ?: return
-        if (updateDownloading || updateInstalling) return
-        cancelCheckForUpdateAction() // no check may run beside the verify
+        if (!canStartUpdatePhase(updateChecking, updateDownloading, updateInstalling)) return
         // Ready package must match the current target version; anything else is stale.
         val target = updateInfo?.version
         if (target == null || updateReadyVersion != target ||

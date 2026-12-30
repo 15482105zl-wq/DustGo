@@ -491,4 +491,13 @@ class LogicTest {
             assertTrue(e.message!!.contains("abandoned"))
         }
     }
+
+    @Test fun updatePhasesAreSingleFlight() {
+        assertTrue(canStartUpdatePhase(false, false, false))
+        // The original bug: check in flight let download/install start anyway.
+        assertFalse(canStartUpdatePhase(true, false, false))
+        assertFalse(canStartUpdatePhase(false, true, false))
+        assertFalse(canStartUpdatePhase(false, false, true))
+        assertFalse(canStartUpdatePhase(true, true, true))
+    }
 }

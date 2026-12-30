@@ -347,6 +347,15 @@ fun shouldShowUpdateDialog(auto: Boolean, dismissedThisVersion: Boolean, snoozed
     !auto || (!dismissedThisVersion && !snoozedThisLaunch)
 
 /**
+ * Self-update phases are single-flight: a check, a download and an install
+ * verify may never overlap. In particular download/install must not start
+ * while a check is in flight, or the old package installs before the check
+ * can reveal a newer one.
+ */
+fun canStartUpdatePhase(checking: Boolean, downloading: Boolean, installing: Boolean): Boolean =
+    !checking && !downloading && !installing
+
+/**
  * Tracks live connections so a caller can disconnect them all at once (coroutine
  * cancellation alone cannot interrupt a blocking socket read). Registration is
  * race-free against [closeAndDisconnectAll]: a connection registered after close

@@ -543,7 +543,7 @@ suspend fun testGoogle(tracker: ConnTracker<HttpURLConnection>): String {
             Spacer(Modifier.height(12.dp))
             PillBtn(if (vm.updateInstalling) "取消校验" else "取消下载") { vm.cancelSelfUpdate() }
         }
-        if (vm.updateReadyApk != null && !vm.updateDownloading && !vm.updateInstalling) {
+        if (vm.updateReadyApk != null && !vm.updateBusy) {
             Spacer(Modifier.height(12.dp))
             PillBtn("继续安装") { vm.installUpdateReady() }
         }
