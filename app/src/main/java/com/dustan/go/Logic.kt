@@ -20,6 +20,24 @@ val COMPONENTS = listOf(
 /** Huawei dialog direct-download entries, in display order (GBox first, GSpace backup). */
 val HUAWEI_COMPONENTS = COMPONENTS.drop(3)
 
+data class OpenApp(val name: String, val desc: String, val downloadUrl: String, val sourceUrl: String)
+
+/** Sibling open-source apps shown in About. Download always goes to the latest release page, never a pinned build. */
+val OPEN_APPS = listOf(
+    OpenApp(
+        "DustOra 输入法",
+        "开源语音输入法。按住说话转文字，本地模型识别，不联网也能用；智能整理标点，支持纠错学习。正式版，包名 com.dustan.dustora，最低安卓 9，仅限 arm64 设备。源代码公开在 GitHub，开源免费，无广告、无内购。",
+        "https://github.com/15482105zl-wq/DustOra/releases/latest",
+        "https://github.com/15482105zl-wq/DustOra",
+    ),
+    OpenApp(
+        "DustSkip",
+        "开源工具应用。跳广告、通知朗读、来电免打扰、运营商静默，另有 Dust 岛灵动岛效果测试中。正式版，源代码公开在 GitHub，开源免费，无广告、无内购。",
+        "https://github.com/15482105zl-wq/DustSkip/releases/latest",
+        "https://github.com/15482105zl-wq/DustSkip",
+    ),
+)
+
 /** API level -> Android release major; 0 = not yet adapted (SDK > 37), 11 = below minimum. */
 fun androidRelease(sdk: Int): Int = when (sdk) { 31, 32 -> 12; 33 -> 13; 34 -> 14; 35 -> 15; 36 -> 16; 37 -> 17; else -> if (sdk < 31) 11 else 0 }
 

@@ -316,4 +316,17 @@ class LogicTest {
         listOf(301, 302, 303, 307, 308).forEach { assertTrue(isRedirectCode(it)) }
         listOf(200, 300, 304, 305, 306, 400).forEach { assertFalse(isRedirectCode(it)) }
     }
+
+    @Test fun openAppsLatestReleaseAndArm64Note() {
+        assertEquals(listOf("DustOra 输入法", "DustSkip"), OPEN_APPS.map { it.name })
+        OPEN_APPS.forEach { app ->
+            assertTrue(app.downloadUrl.endsWith("/releases/latest"))
+            assertFalse(app.downloadUrl.contains("/releases/download/"))
+            assertTrue(app.sourceUrl.startsWith("https://github.com/15482105zl-wq/"))
+            assertFalse(app.desc.contains("2.0.58"))
+            assertFalse(app.desc.contains("1.7.12"))
+        }
+        assertTrue(OPEN_APPS[0].desc.contains("仅限 arm64 设备"))
+        assertTrue(OPEN_APPS[1].desc.contains("运营商静默"))
+    }
 }
