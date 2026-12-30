@@ -178,6 +178,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val installed = runCatching {
             ctx.packageManager.getPackageInfo(app.pkg, 0).versionName }.getOrNull()
         if (installed != null && compareVersion(installed, app.version) >= 0) {
+            // Already current: cached package is dead weight, drop it and its partial.
+            File(File(ctx.cacheDir, "openapps"), app.id + ".apk").delete()
+            File(File(ctx.cacheDir, "openapps"), app.id + ".apk.tmp").delete()
             downloads[key] = DlState(msg = "已装 ${app.name} $installed，已是最新正式版。", cancelled = true); return
         }
         val guard = dlGuards.getOrPut(key) { GenerationGuard() }

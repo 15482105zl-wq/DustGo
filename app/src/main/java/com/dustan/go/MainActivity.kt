@@ -505,7 +505,7 @@ fun testGoogle(): String {
                             if (dl.msg.isNotEmpty()) {
                                 Spacer(Modifier.height(6.dp))
                                 Text(dl.msg, fontSize = 12.sp,
-                                    color = if (dl.busy || dl.installOpened || dl.cancelled) Sub else Red)
+                                    color = if (dl.busy || dl.installOpened || dl.cancelled || dl.readyApk != null) Sub else Red)
                             }
                         }
                     }

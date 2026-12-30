@@ -220,17 +220,21 @@ suspend fun downloadSingle(
 ): DlResult = withContext(Dispatchers.IO) {
     try {
         dst.parentFile?.mkdirs()
+        // Hashing a big cached APK must stay cancellable: check the job per buffer.
+        val job = currentCoroutineContext()[kotlinx.coroutines.Job]
+        val checkActive: () -> Unit = {
+            if (job?.isActive == false) throw CancellationException("cancelled during verify") }
         // Finished file already on disk and verified: reuse, no re-download.
         if (dst.exists() && dst.length() > 0 &&
             (expectedSize <= 0 || dst.length() == expectedSize) &&
-            (expectedSha256.isBlank() || sha256Hex(dst).equals(expectedSha256, true)))
+            (expectedSha256.isBlank() || sha256Hex(dst, checkActive).equals(expectedSha256, true)))
             return@withContext DlResult.Ready(dst)
         if (dst.exists()) dst.delete()
         val free = StatFs(dst.parentFile!!.absolutePath).availableBytes
         if (expectedSize > 0 && free < expectedSize * 2) return@withContext DlResult.Failed(
             "手机存储空间不够，还差约 ${(expectedSize * 2 - free) / (1024 * 1024) + 1} MB，请清理后再下载。")
         var lastErr = ""
-        for (attempt in 1..3) for (url in orderUrls(urls, PreferredSource.host)) {
+        for (attempt in 1..4) for (url in orderUrls(urls, PreferredSource.host)) {
             currentCoroutineContext().ensureActive()
             try {
                 val tmp = File(dst.parentFile, dst.name + ".tmp")
@@ -238,15 +242,21 @@ suspend fun downloadSingle(
                 var resumeFrom = if (tmp.exists() && expectedSize > 0 && tmp.length() in 1 until expectedSize)
                     tmp.length() else 0L
                 if (tmp.exists() && resumeFrom == 0L) tmp.delete()
+                val resumed = resumeFrom > 0
                 val headers = if (resumeFrom > 0) mapOf("Range" to "bytes=$resumeFrom-") else emptyMap()
                 val c = openConn(url, if (url.contains("api.github.com")) "application/octet-stream" else null,
                     onConn = tracker?.let { t -> { conn: HttpURLConnection -> t.register(conn) } },
                     headers = headers)
                 try {
                     val code = c.responseCode
+                    if (code == 416) { // resume offset beyond server file: drop partial, restart full
+                        tmp.delete(); throw IOException("续传位置无效，重新全量下载") }
                     if (isDeterministicHttp(code))
                         throw DeterministicDlException("${label}下载失败（服务器返回 $code），请稍后再试。")
                     if (code !in 200..299) throw IOException("HTTP $code")
+                    if (resumeFrom > 0 && code == 206 &&
+                        !contentRangeOk(c.getHeaderField("Content-Range"), resumeFrom, expectedSize)) {
+                        tmp.delete(); throw IOException("续传范围对不上，重新全量下载") }
                     val append = resumeFrom > 0 && code == 206
                     if (!append) resumeFrom = 0
                     var got = resumeFrom
@@ -267,8 +277,11 @@ suspend fun downloadSingle(
                     if (expectedSize > 0 && tmp.length() > expectedSize) tmp.delete()
                     throw IOException("size mismatch") }
                 if (expectedSha256.isNotBlank() &&
-                    !sha256Hex(tmp).equals(expectedSha256, true)) {
+                    !sha256Hex(tmp, checkActive).equals(expectedSha256, true)) {
                     tmp.delete()
+                    // A resumed file failing hash usually means the kept prefix was corrupt:
+                    // retry once in full instead of failing deterministically.
+                    if (resumed) throw IOException("续传文件校验没通过，重新全量下载")
                     throw DeterministicDlException("${label}安装包校验没通过，已清掉坏文件，请重新下载。") }
                 renameChecked(tmp, dst); PreferredSource.host = hostOf(url)
                 return@withContext DlResult.Ready(dst)
@@ -330,11 +343,16 @@ fun cleanupInstalledCaches(cacheRoot: File, okIds: Set<String>, busyIds: Set<Str
     }?.forEach { it.deleteRecursively() }
 }
 
-/** Drop stale sibling-app cache files (older than 7 days), never the kept file or its tmp. */
+/**
+ * Sibling-app cache stays lean: other apps' finished/partial files are dropped outright
+ * (an 86MB finished APK must not sit in cache forever), and even the kept file expires
+ * after 7 days so a stale finished package never lingers.
+ */
 fun cleanupOpenAppCache(dir: File, keep: File, nowMs: Long = System.currentTimeMillis()) {
     if (!dir.exists()) return
     val keepTmp = File(dir, keep.name + ".tmp")
-    dir.listFiles()?.filter {
-        it.isFile && it != keep && it != keepTmp && nowMs - it.lastModified() > 7L * 24 * 3600 * 1000
-    }?.forEach { it.delete() }
+    val staleMs = 7L * 24 * 3600 * 1000
+    dir.listFiles()?.filter { it.isFile && it != keep && it != keepTmp }?.forEach { it.delete() }
+    if (keep.exists() && nowMs - keep.lastModified() > staleMs) keep.delete()
+    if (keepTmp.exists() && nowMs - keepTmp.lastModified() > staleMs) keepTmp.delete()
 }

@@ -38,10 +38,10 @@ val OPEN_APPS = listOf(
     OpenApp(
         "dustskip", "DustSkip", "com.dustan.skipread",
         "开源工具应用。跳广告、通知朗读、来电免打扰、运营商静默，带 Dust 岛灵动岛效果，通知、来电、听歌、充电在屏幕顶部小岛显示。正式版，源代码公开在 GitHub，开源免费，无广告、无内购。",
-        "https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.13/dustskip-v1.7.13.apk",
-        "https://github.com/15482105zl-wq/DustSkip", 5342894,
-        "d2d8014540135a7be95dfe4025a88aa66d538de50d613543507e56a320adc2bd",
-        setOf("a33024ce21dbac49fc7c23da9f1c7d1fbde188770b3bf24be6311c056fc6770e"), "1.7.13",
+        "https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.14/dustskip-v1.7.14.apk",
+        "https://github.com/15482105zl-wq/DustSkip", 5346246,
+        "86cda527a7fd552f2c89d0307fe48481d1c3a85575e2df1761969092aa9db0bd",
+        setOf("a33024ce21dbac49fc7c23da9f1c7d1fbde188770b3bf24be6311c056fc6770e"), "1.7.14",
     ),
 )
 
@@ -284,11 +284,30 @@ fun isDeterministicHttp(code: Int): Boolean = code in 400..499 && code != 408 &&
 fun shouldEmitProgress(lastFraction: Float, lastMs: Long, fraction: Float, nowMs: Long): Boolean =
     fraction >= 1f || kotlin.math.abs(fraction - lastFraction) >= 0.005f || nowMs - lastMs >= 500
 
-fun sha256Hex(file: File): String {
+fun sha256Hex(file: File, checkActive: () -> Unit = {}): String {
     val d = MessageDigest.getInstance("SHA-256")
     file.inputStream().use { val buf = ByteArray(1 shl 16)
-        while (true) { val n = it.read(buf); if (n < 0) break; d.update(buf, 0, n) } }
+        while (true) { checkActive(); val n = it.read(buf); if (n < 0) break; d.update(buf, 0, n) } }
     return d.digest().joinToString("") { "%02x".format(it) }
+}
+
+/**
+ * Validate a 206 Content-Range ("bytes <start>-<end>/<total|*>") against the resume
+ * offset we asked for and the expected total size. Missing/mismatched header means the
+ * appended bytes cannot be trusted; caller drops the partial and restarts in full.
+ */
+fun contentRangeOk(header: String?, resumeFrom: Long, expectedSize: Long): Boolean {
+    if (header == null) return false
+    val m = Regex("""bytes (\d+)-(\d+)/(\d+|\*)""").matchEntire(header.trim()) ?: return false
+    val start = m.groupValues[1].toLongOrNull() ?: return false
+    val end = m.groupValues[2].toLongOrNull() ?: return false
+    if (start != resumeFrom || end < start) return false
+    val total = m.groupValues[3].toLongOrNull()
+    if (expectedSize > 0) {
+        if (total != null && total != expectedSize) return false
+        if (end >= expectedSize) return false
+    }
+    return true
 }
 
 /** A cached chunk is reusable only if size and hash both match the manifest (when known). */

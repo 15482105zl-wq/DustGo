@@ -324,13 +324,16 @@ class LogicTest {
             assertTrue(app.downloadUrl.endsWith(".apk"))
             assertTrue(app.sourceUrl.startsWith("https://github.com/15482105zl-wq/"))
             assertFalse(app.desc.contains("2.0.58"))
-            assertFalse(app.desc.contains("1.7.13"))
+            assertFalse(app.desc.contains("1.7.14"))
             assertFalse(app.desc.contains("测试中"))
         }
         assertTrue(OPEN_APPS[0].desc.contains("仅限 arm64 设备"))
         assertTrue(OPEN_APPS[1].desc.contains("运营商静默"))
         assertTrue(OPEN_APPS[1].desc.contains("Dust 岛"))
-        assertTrue(OPEN_APPS[1].downloadUrl.contains("/v1.7.13/"))
+        assertTrue(OPEN_APPS[1].downloadUrl.contains("/v1.7.14/"))
+        assertEquals("1.7.14", OPEN_APPS[1].version)
+        assertEquals(5346246L, OPEN_APPS[1].size)
+        assertEquals("86cda527a7fd552f2c89d0307fe48481d1c3a85575e2df1761969092aa9db0bd", OPEN_APPS[1].sha256)
         assertEquals(listOf("com.dustan.dustora", "com.dustan.skipread"), OPEN_APPS.map { it.pkg })
         OPEN_APPS.forEach { assertTrue(it.size > 0) }
         OPEN_APPS.forEach { app ->
@@ -342,6 +345,16 @@ class LogicTest {
             assertFalse(verifyOpenApp(app, "com.example.fake", app.certSha256.toList()))
         }
         assertEquals("arm64-v8a", OPEN_APPS[0].abi)
+    }
+
+    @Test fun contentRangeValidation() {
+        assertTrue(contentRangeOk("bytes 100-999/1000", 100, 1000))
+        assertTrue(contentRangeOk("bytes 100-999/*", 100, 0))
+        assertFalse(contentRangeOk(null, 100, 1000))
+        assertFalse(contentRangeOk("bytes 0-999/1000", 100, 1000))
+        assertFalse(contentRangeOk("bytes 100-999/2000", 100, 1000))
+        assertFalse(contentRangeOk("bytes 100-1000/1000", 100, 1000))
+        assertFalse(contentRangeOk("garbage", 100, 1000))
     }
 
     @Test fun deterministicHttpAndProgressThrottle() {
