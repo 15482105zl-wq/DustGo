@@ -230,6 +230,13 @@ suspend fun downloadSingle(
             (expectedSha256.isBlank() || sha256Hex(dst, checkActive).equals(expectedSha256, true)))
             return@withContext DlResult.Ready(dst)
         if (dst.exists()) dst.delete()
+        // A complete tmp (crash before rename) that verifies is reused, not re-downloaded.
+        val heldTmp = File(dst.parentFile, dst.name + ".tmp")
+        if (heldTmp.exists() && expectedSize > 0 && heldTmp.length() == expectedSize &&
+            expectedSha256.isNotBlank() &&
+            sha256Hex(heldTmp, checkActive).equals(expectedSha256, true)) {
+            renameChecked(heldTmp, dst); return@withContext DlResult.Ready(dst)
+        }
         val free = StatFs(dst.parentFile!!.absolutePath).availableBytes
         if (expectedSize > 0 && free < expectedSize * 2) return@withContext DlResult.Failed(
             "手机存储空间不够，还差约 ${(expectedSize * 2 - free) / (1024 * 1024) + 1} MB，请清理后再下载。")

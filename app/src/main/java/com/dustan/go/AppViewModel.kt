@@ -150,6 +150,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun cancelDownload(id: String) {
+        if (jobs[id]?.isActive != true) return // never wipe a ready/finished state
         dlGuards[id]?.next() // invalidate the running task so late writes cannot revive state
         disconnectTracker(id) // blocking socket read ignores coroutine cancellation
         jobs[id]?.cancel()
@@ -160,12 +161,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun installReady(id: String) {
         val path = downloads[id]?.readyApk ?: return
+        if (!File(path).exists()) {
+            downloads[id] = DlState(msg = "安装包文件已不在了，请重新下载。"); return }
         val err = openInstaller(ctx, File(path))
         downloads[id] = DlState(msg = err ?: "已打开系统安装，装完回来自动检测。",
             readyApk = if (err != null) path else null, installOpened = err == null)
     }
 
-    fun busyIds(): Set<String> = jobs.filterValues { it.isActive }.keys
+    /** Ids whose cache must not be cleaned: downloading/verifying, or holding a ready APK. */
+    fun busyIds(): Set<String> = jobs.filterValues { it.isActive }.keys +
+        downloads.filterValues { it.busy || it.readyApk != null }.keys
 
     // ---- sibling open-source apps: in-app download, same as home cards (boss order) ----
     fun openAppKey(app: OpenApp) = "openapp-" + app.id
@@ -250,6 +255,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelOpenAppDownload(app: OpenApp) {
         val key = openAppKey(app)
+        if (jobs[key]?.isActive != true) return
         dlGuards[key]?.next()
         disconnectTracker(key)
         jobs[key]?.cancel()
@@ -423,6 +429,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun cancelSelfUpdate() {
+        if (!updateDownloading) return
         updateGuard.next() // invalidate the running task so late writes cannot revive state
         disconnectTracker("selfupdate")
         updateJob?.cancel()
@@ -431,6 +438,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun installUpdateReady() {
         val path = updateReadyApk ?: return
+        if (!File(path).exists()) {
+            updateReadyApk = null; updateMsg = "新版安装包文件已不在了，请重新下载。"; return }
         val err = openInstaller(ctx, File(path))
         updateMsg = err ?: "已打开系统安装，装完即是新版。"
         if (err == null) updateReadyApk = null
