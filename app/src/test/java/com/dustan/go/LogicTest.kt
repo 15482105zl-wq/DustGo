@@ -412,12 +412,13 @@ class LogicTest {
             java.io.File("app/src/main/java/com/dustan/go/MainActivity.kt"),
         ).firstOrNull { it.isFile }?.readText()
         if (src != null) {
-            val feedback = src.indexOf("ListRow(\"问题反馈\"")
-            val version = src.indexOf("版本 ${'$'}{BuildConfig.VERSION_NAME}")
-            val openCard = src.indexOf("Text(\"开源项目\"")
+            val about = src.substring(src.indexOf("@Composable fun About"))
+            val feedback = about.indexOf("ListRow(\"问题反馈\"")
+            val version = about.indexOf("版本 ${'$'}{BuildConfig.VERSION_NAME}")
+            val openCard = about.indexOf("Text(\"开源项目\"")
             assertTrue(feedback in 0 until version)
             assertTrue(feedback < openCard)
-            assertEquals(feedback, src.lastIndexOf("ListRow(\"问题反馈\""))
+            assertEquals(feedback, about.lastIndexOf("ListRow(\"问题反馈\""))
         }
     }
 
