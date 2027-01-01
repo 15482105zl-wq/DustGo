@@ -91,7 +91,7 @@ fun openAppLatestApiUrl(app: OpenApp): String =
 fun openAppMirrorIndexUrls(app: OpenApp): List<String> {
     val repo = app.sourceUrl.removePrefix("https://github.com/")
     val path = if (app.id == "dustora") "update/latest.json" else "update/index.json"
-    return JSDELIVR_HOSTS.map { "https://$it/gh/$repo@main/$path" } +
+    return OPEN_APP_JSDELIVR_HOSTS.map { "https://$it/gh/$repo@main/$path" } +
         "https://raw.githubusercontent.com/$repo/main/$path"
 }
 
@@ -107,14 +107,16 @@ fun openAppExpectedUrl(app: OpenApp, version: String): String = when (app.id) {
 
 /** Mirror single-file address (Skip/Speak mirror branch), expanded over jsDelivr hosts. */
 fun openAppMirrorFileUrls(app: OpenApp): List<String> = when (app.id) {
-    "dustskip" -> expandJsDelivr("https://cdn.jsdelivr.net/gh/15482105zl-wq/DustSkip@mirror/dustskip.apk")
-    "dustspeak" -> expandJsDelivr("https://cdn.jsdelivr.net/gh/15482105zl-wq/DustSpeak@mirror/dustspeak.apk")
+    "dustskip" -> OPEN_APP_JSDELIVR_HOSTS.map {
+        "https://$it/gh/15482105zl-wq/DustSkip@mirror/dustskip.apk" }
+    "dustspeak" -> OPEN_APP_JSDELIVR_HOSTS.map {
+        "https://$it/gh/15482105zl-wq/DustSpeak@mirror/dustspeak.apk" }
     else -> emptyList()
 }
 
 /** Chunk addresses on the four jsDelivr hosts, pinned to the shard commit. */
 fun openAppChunkUrls(chunk: OpenAppChunk): List<String> =
-    JSDELIVR_HOSTS.map { "https://$it/gh/15482105zl-wq/DustOra@${chunk.ref}/${chunk.name}" }
+    OPEN_APP_JSDELIVR_HOSTS.map { "https://$it/gh/15482105zl-wq/DustOra@${chunk.ref}/${chunk.name}" }
 
 /**
  * Pinned DustOra fallback chunks by mirror branch name (no per-chunk hash known
@@ -195,7 +197,7 @@ fun parseOpenAppMirrorIndex(app: OpenApp, json: String): OpenApp? = try {
         val url = o.optString("downloadUrl").trim()
         val mirrorUrl = o.optString("mirrorDownloadUrl").trim()
         val expectedMirror = openAppMirrorFileUrls(app).firstOrNull()
-            ?.replace(JSDELIVR_HOSTS.first(), "cdn.jsdelivr.net")
+            ?.replace(OPEN_APP_JSDELIVR_HOSTS.first(), "cdn.jsdelivr.net")
         if (size !in 1..MAX_APK_SIZE || !isSha256Hex(sha) ||
             url != openAppExpectedUrl(app, version) ||
             (mirrorUrl.isNotEmpty() && mirrorUrl != expectedMirror)) null
@@ -738,11 +740,12 @@ fun pickNewestConfig(candidates: List<List<PkgEntry>>): List<PkgEntry>? {
 }
 
 /** jsDelivr serves the same gh path from three hosts; expand a cdn url to all three. */
-val JSDELIVR_HOSTS = listOf("fastly.jsdelivr.net", "gcore.jsdelivr.net", "testingcf.jsdelivr.net", "cdn.jsdelivr.net")
-fun expandJsDelivr(url: String): List<String> {
-    val host = JSDELIVR_HOSTS.firstOrNull { "https://$it/" in url } ?: return listOf(url)
-    return JSDELIVR_HOSTS.map { url.replace(host, it) }
-}
+val JSDELIVR_HOSTS = listOf("cdn.jsdelivr.net", "fastly.jsdelivr.net", "gcore.jsdelivr.net")
+/** DustOra mirror order: four hosts, caches disagree so all are tried. */
+val OPEN_APP_JSDELIVR_HOSTS = listOf("fastly.jsdelivr.net", "gcore.jsdelivr.net", "testingcf.jsdelivr.net", "cdn.jsdelivr.net")
+fun expandJsDelivr(url: String): List<String> =
+    if ("cdn.jsdelivr.net" in url) JSDELIVR_HOSTS.map { url.replace("cdn.jsdelivr.net", it) }
+    else listOf(url)
 
 /** play.googleapis.com/generate_204 measured 204 on a working Google network (2026-12-28, curl). */
 fun playProbeOk(code: Int): Boolean = code == 204
@@ -872,7 +875,7 @@ fun isAllowedDownloadUrl(url: String): Boolean {
     val path = uri.path ?: return false
     if ('%' in path || '\\' in path || path.split('/').any { it == "." || it == ".." }) return false
     return when (uri.host) {
-        in JSDELIVR_HOSTS -> Regex(
+        in JSDELIVR_HOSTS + "testingcf.jsdelivr.net" -> Regex(
             "/gh/15482105zl-wq/(DustGo@mirror/dustgo-\\d+(\\.\\d+){0,5}\\.apk" +
             "|DustSkip@mirror/dustskip\\.apk|DustSpeak@mirror/dustspeak\\.apk" +
             "|DustOra@[0-9a-f]{40}/\\d+(\\.\\d+){0,5}/part-\\d{3}\\.bin" +

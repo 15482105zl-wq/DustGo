@@ -199,7 +199,7 @@ suspend fun downloadOpenAppChunks(
         checkActive()
         val part = File(dir, chunk.name.substringAfter('/'))
         val urls = if (chunk.ref.matches(Regex("[0-9a-f]{40}"))) openAppChunkUrls(chunk)
-            else JSDELIVR_HOSTS.map {
+            else OPEN_APP_JSDELIVR_HOSTS.map {
                 "https://$it/gh/15482105zl-wq/DustOra@${chunk.ref}/${chunk.name}" }
         val base = doneBytes
         val result = if (isSha256Hex(chunk.sha256))
