@@ -333,9 +333,9 @@ class LogicTest {
             assertTrue(app.downloadUrl.contains("/releases/download/"))
             assertTrue(app.downloadUrl.endsWith(".apk"))
             assertTrue(app.sourceUrl.startsWith("https://github.com/15482105zl-wq/"))
-            assertFalse(app.desc.contains("2.0.60"))
-            assertFalse(app.desc.contains("1.7.21"))
-            assertFalse(app.desc.contains("1.0.19"))
+            assertFalse(app.desc.contains("2.0.67"))
+            assertFalse(app.desc.contains("1.7.45"))
+            assertFalse(app.desc.contains("1.0.22"))
             assertFalse(app.desc.contains("测试中"))
         }
         assertEquals("本地语音输入法：按住说话转文字，离线识别，语音不出手机；自动加标点、智能整理口语，还有 AI 改写。仅支持 arm64 机型。开源免费", OPEN_APPS[0].desc)
@@ -350,13 +350,13 @@ class LogicTest {
         assertFalse(OPEN_APPS[1].desc.contains("四项"))
         assertFalse(OPEN_APPS[1].desc.contains("外加"))
         // Pinned fallbacks refreshed to current formal releases.
-        assertEquals("2.0.60", OPEN_APPS[0].version)
-        assertEquals(86879761L, OPEN_APPS[0].size)
-        assertEquals("05c43edaf8b507e610698be6d25294b84a987733e0d8a28167e46b27d38fd77c", OPEN_APPS[0].sha256)
-        assertTrue(OPEN_APPS[1].downloadUrl.contains("/v1.7.21/"))
-        assertEquals("1.7.21", OPEN_APPS[1].version)
-        assertEquals(5351310L, OPEN_APPS[1].size)
-        assertEquals("4b9f97f00e0c9be561b04e1dc98d2f38b542c78978526d7df08dc2c56546b83b", OPEN_APPS[1].sha256)
+        assertEquals("2.0.67", OPEN_APPS[0].version)
+        assertEquals(87542284L, OPEN_APPS[0].size)
+        assertEquals("e0ea7b61fb630ffaf9390b2de5a603208021194ab1618441bee591c354d3bbcf", OPEN_APPS[0].sha256)
+        assertTrue(OPEN_APPS[1].downloadUrl.contains("/v1.7.45/"))
+        assertEquals("1.7.45", OPEN_APPS[1].version)
+        assertEquals(5458454L, OPEN_APPS[1].size)
+        assertEquals("91af557bc65765263858cf557a6f36e14f84ba59c63354279f0d2fac6c6d6310", OPEN_APPS[1].sha256)
         assertEquals(listOf("com.dustan.dustora", "com.dustan.skipread", "com.dustan.speak"), OPEN_APPS.map { it.pkg })
         OPEN_APPS.forEach { assertTrue(it.size > 0) }
         OPEN_APPS.forEach { app ->
@@ -369,9 +369,9 @@ class LogicTest {
         }
         assertEquals("arm64-v8a", OPEN_APPS[0].abi)
         // DustSpeak pinned fallback matches its formal release asset.
-        assertEquals("1.0.19", OPEN_APPS[2].version)
+        assertEquals("1.0.22", OPEN_APPS[2].version)
         assertEquals(6710531L, OPEN_APPS[2].size)
-        assertEquals("270a392094a7bff1ddafa11a454557801d62473b79bbd148fa13e9d87009bc91",
+        assertEquals("aa1cda3042b53aa1c0866f491d0f9370af50bc4f2cfb388bd0f476d72d905cfa",
             OPEN_APPS[2].sha256)
         assertTrue(OPEN_APPS[2].desc.contains("二选一"))
     }
@@ -393,15 +393,68 @@ class LogicTest {
         // Dynamic latest resolves for DustSpeak assets too.
         val speak = OPEN_APPS[2]
         val sha = "b".repeat(64)
-        val json = """{"tag_name":"v1.0.19","draft":false,"prerelease":false,"assets":[
-            {"name":"DustSpeak-1.0.19.apk","size":777,"digest":"sha256:$sha",
-             "browser_download_url":"https://github.com/15482105zl-wq/DustSpeak/releases/download/v1.0.19/DustSpeak-1.0.19.apk"}]}"""
+        val json = """{"tag_name":"v1.0.99","draft":false,"prerelease":false,"assets":[
+            {"name":"DustSpeak-1.0.99.apk","size":777,"digest":"sha256:$sha",
+             "browser_download_url":"https://github.com/15482105zl-wq/DustSpeak/releases/download/v1.0.99/DustSpeak-1.0.99.apk"}]}"""
         val resolved = parseOpenAppLatest(speak, json)!!
-        assertEquals("1.0.19", resolved.version)
+        assertEquals("1.0.99", resolved.version)
         assertEquals(777L, resolved.size)
         assertTrue(isAllowedDownloadUrl(resolved.downloadUrl))
         assertFalse(isAllowedDownloadUrl(
-            "https://github.com/15482105zl-wq/DustSpeak/releases/download/v1.0.19/Other-1.0.19.apk"))
+            "https://github.com/15482105zl-wq/DustSpeak/releases/download/v1.0.99/Other-1.0.99.apk"))
+    }
+
+
+    @Test fun openAppMirrorFirstAndFallback() {
+        val sha = "c".repeat(64)
+        // Mirror index urls: jsDelivr hosts first, raw last.
+        val skip = OPEN_APPS[1]
+        val idx = openAppMirrorIndexUrls(skip)
+        assertTrue(idx.first().contains("jsdelivr.net/gh/15482105zl-wq/DustSkip@main/update/index.json"))
+        assertTrue(idx.last().startsWith("https://raw.githubusercontent.com/"))
+        assertTrue(openAppMirrorIndexUrls(OPEN_APPS[0]).first().endsWith("update/latest.json"))
+        // Skip index parse: mirror urls before GitHub.
+        val skipJson = """{"versionName":"1.7.99","fileSize":123,"sha256":"$sha",
+            "downloadUrl":"https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.99/dustskip-v1.7.99.apk",
+            "mirrorDownloadUrl":"https://cdn.jsdelivr.net/gh/15482105zl-wq/DustSkip@mirror/dustskip.apk"}"""
+        val sm = parseOpenAppMirrorIndex(skip, skipJson)!!
+        assertEquals("1.7.99", sm.version)
+        val urls = openAppDownloadUrls(sm)
+        assertTrue(urls.first().contains("jsdelivr.net"))
+        assertTrue(urls.last().startsWith("https://github.com/"))
+        urls.forEach { assertTrue(isAllowedDownloadUrl(it)) }
+        // Wrong mirror host / older version / bad hash: rejected.
+        assertNull(parseOpenAppMirrorIndex(skip,
+            skipJson.replace("cdn.jsdelivr.net", "evil.example.com")))
+        assertNull(parseOpenAppMirrorIndex(skip,
+            skipJson.replace("1.7.99", "1.7.20")))
+        assertNull(parseOpenAppMirrorIndex(skip, skipJson.replace(sha, "xyz")))
+        // DustOra chunked mirror parse + chunk urls allowed.
+        val ora = OPEN_APPS[0]
+        val ref = "d".repeat(40)
+        val oraJson = """{"version":"2.0.99","assets":[{"name":"DustOra-2.0.99-arm64-v8a.apk",
+            "size":100,"sha256":"$sha","mirror":{"chunkSize":60,"chunks":[
+            {"name":"2.0.99/part-000.bin","size":60,"sha256":"$sha","ref":"$ref"},
+            {"name":"2.0.99/part-001.bin","size":40,"sha256":"$sha","ref":"$ref"}]}}]}"""
+        val om = parseOpenAppMirrorIndex(ora, oraJson)!!
+        assertEquals(2, om.mirrorChunks.size)
+        openAppChunkUrls(om.mirrorChunks[0]).forEach { assertTrue(isAllowedDownloadUrl(it)) }
+        // Chunk sum mismatch: mirror dropped, GitHub asset still resolves.
+        val badChunks = parseOpenAppMirrorIndex(ora,
+            oraJson.replace("\"size\":40", "\"size\":41"))!!
+        assertTrue(badChunks.mirrorChunks.isEmpty())
+        // Pinned fallback chunks cover the whole pinned APK by branch name.
+        val pinned = openAppPinnedChunks(ora)
+        assertEquals(ora.size, pinned.sumOf { it.size })
+        assertTrue(pinned.first().ref.startsWith("update-mirror-"))
+        // Newest wins; mirror wins ties.
+        assertEquals("1.7.99", pickOpenAppResolved(sm, skip)!!.version)
+        assertEquals(sm, pickOpenAppResolved(sm, sm.copy(mirrorUrls = emptyList())))
+        assertNull(pickOpenAppResolved(null, null))
+        // Speak mirror file urls allowed, GitHub last.
+        val speakUrls = openAppDownloadUrls(OPEN_APPS[2])
+        assertTrue(speakUrls.first().contains("DustSpeak@mirror/dustspeak.apk"))
+        speakUrls.forEach { assertTrue(isAllowedDownloadUrl(it)) }
     }
 
     @Test fun feedbackUrlIsMutualAidForum() {
@@ -465,31 +518,31 @@ class LogicTest {
         assertEquals("https://api.github.com/repos/15482105zl-wq/DustSkip/releases/latest",
             openAppLatestApiUrl(skip))
         val sha = "a".repeat(64)
-        val json = """{"tag_name":"v1.7.22","draft":false,"prerelease":false,"assets":[
-            {"name":"dustskip-v1.7.22.apk","size":12345,"digest":"sha256:$sha",
-             "browser_download_url":"https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.22/dustskip-v1.7.22.apk"}]}"""
+        val json = """{"tag_name":"v1.7.99","draft":false,"prerelease":false,"assets":[
+            {"name":"dustskip-v1.7.99.apk","size":12345,"digest":"sha256:$sha",
+             "browser_download_url":"https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.99/dustskip-v1.7.99.apk"}]}"""
         val r = parseOpenAppLatest(skip, json)!!
-        assertEquals("1.7.22", r.version); assertEquals(12345L, r.size); assertEquals(sha, r.sha256)
-        assertTrue(r.downloadUrl.endsWith("dustskip-v1.7.22.apk"))
+        assertEquals("1.7.99", r.version); assertEquals(12345L, r.size); assertEquals(sha, r.sha256)
+        assertTrue(r.downloadUrl.endsWith("dustskip-v1.7.99.apk"))
         assertEquals(skip.certSha256, r.certSha256) // signer stays pinned
         // Older tag, prerelease, missing digest, non-github url: all fall back (null).
-        assertEquals(null, parseOpenAppLatest(skip, json.replace("v1.7.22", "v1.7.20")))
+        assertEquals(null, parseOpenAppLatest(skip, json.replace("v1.7.99", "v1.7.20")))
         assertEquals(null, parseOpenAppLatest(skip, json.replace("\"prerelease\":false", "\"prerelease\":true")))
         assertEquals(null, parseOpenAppLatest(skip, json.replace("sha256:$sha", "")))
         assertEquals(null, parseOpenAppLatest(skip, json.replace("https://github.com/", "https://example.com/")))
         // ABI-pinned app only takes the matching asset.
         val ora = OPEN_APPS[0]
-        val oraJson = """{"tag_name":"2.0.61","assets":[
-            {"name":"DustOra-2.0.61-x86_64.apk","size":1,"digest":"sha256:$sha",
-             "browser_download_url":"https://github.com/15482105zl-wq/DustOra/releases/download/2.0.61/x.apk"},
-            {"name":"DustOra-2.0.61-arm64-v8a.apk","size":2,"digest":"sha256:$sha",
-             "browser_download_url":"https://github.com/15482105zl-wq/DustOra/releases/download/2.0.61/DustOra-2.0.61-arm64-v8a.apk"}]}"""
+        val oraJson = """{"tag_name":"2.0.99","assets":[
+            {"name":"DustOra-2.0.99-x86_64.apk","size":1,"digest":"sha256:$sha",
+             "browser_download_url":"https://github.com/15482105zl-wq/DustOra/releases/download/2.0.99/x.apk"},
+            {"name":"DustOra-2.0.99-arm64-v8a.apk","size":2,"digest":"sha256:$sha",
+             "browser_download_url":"https://github.com/15482105zl-wq/DustOra/releases/download/2.0.99/DustOra-2.0.99-arm64-v8a.apk"}]}"""
         assertEquals(2L, parseOpenAppLatest(ora, oraJson)!!.size)
         // First bad asset no longer abandons the rest; wrong-repo url skipped.
-        val mixed = """{"tag_name":"v1.7.22","assets":[
-            {"name":"bad.apk","size":0,"digest":"","browser_download_url":"https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.22/bad.apk"},
-            {"name":"evil.apk","size":9,"digest":"sha256:$sha","browser_download_url":"https://github.com/evil/DustSkip/releases/download/v1.7.22/evil.apk"},
-            {"name":"dustskip-v1.7.22-latest.apk","size":777,"digest":"sha256:$sha","browser_download_url":"https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.22/dustskip-v1.7.22-latest.apk"}]}"""
+        val mixed = """{"tag_name":"v1.7.99","assets":[
+            {"name":"bad.apk","size":0,"digest":"","browser_download_url":"https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.99/bad.apk"},
+            {"name":"evil.apk","size":9,"digest":"sha256:$sha","browser_download_url":"https://github.com/evil/DustSkip/releases/download/v1.7.99/evil.apk"},
+            {"name":"dustskip-v1.7.99-latest.apk","size":777,"digest":"sha256:$sha","browser_download_url":"https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.99/dustskip-v1.7.99-latest.apk"}]}"""
         assertEquals(777L, parseOpenAppLatest(skip, mixed)!!.size)
         assertFalse(isTestAssetName("dustskip-latest.apk"))
         assertTrue(isTestAssetName("dustskip-test.apk")); assertTrue(isTestAssetName("app-debug.apk"))

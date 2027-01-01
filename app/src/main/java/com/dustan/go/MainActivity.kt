@@ -498,7 +498,7 @@ suspend fun testGoogle(tracker: ConnTracker<HttpURLConnection>): String {
     }
     // Installer may only pop while this dialog is open; closing it must not leave a
     // surprise installer behind — About shows an external hint instead (below).
-    LaunchedEffect(showApps) { vm.onOpenAppsDialogVisibility(showApps) }
+    LaunchedEffect(showApps) { vm.onOpenAppsDialogVisibility(showApps); if (showApps) vm.resolveOpenAppVersions() }
     DisposableEffect(Unit) { onDispose { vm.onOpenAppsDialogVisibility(false) } }
     // Periodic/resume refresh also re-checks sibling installs on IO: 已装好 clears ready.
     LaunchedEffect(refresh, showApps) {
@@ -613,20 +613,30 @@ suspend fun testGoogle(tracker: ConnTracker<HttpURLConnection>): String {
                         Spacer(Modifier.height(12.dp))
                         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
                             .background(Glass).padding(14.dp)) {
+                            val dl = vm.downloads[vm.openAppKey(app)] ?: DlState()
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(app.name, fontWeight = FontWeight.Bold, color = Ink)
+                                Text(if (dl.targetVersion.isNotBlank())
+                                    app.name + " " + dl.targetVersion else app.name,
+                                    fontWeight = FontWeight.Bold, color = Ink)
                                 Spacer(Modifier.width(8.dp))
                                 Text("开源项目", fontSize = 11.sp, color = Blue)
                             }
                             Spacer(Modifier.height(4.dp))
+                            if (dl.note.isNotEmpty()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(dl.note, fontSize = 13.sp, color = Red)
+                            }
+                            Spacer(Modifier.height(4.dp))
                             Text(app.desc, fontSize = 13.sp, color = Sub)
-                            val dl = vm.downloads[vm.openAppKey(app)] ?: DlState()
                             if (dl.busy) {
                                 Spacer(Modifier.height(10.dp))
-                                if (dl.fraction > 0f)
+                                if (dl.fraction > 0f) {
                                     LinearProgressIndicator(progress = { dl.fraction },
                                         modifier = Modifier.fillMaxWidth())
-                                else LinearProgressIndicator(Modifier.fillMaxWidth())
+                                    Spacer(Modifier.height(4.dp))
+                                    Text("下载中 ${(dl.fraction.coerceIn(0f, 1f) * 100).toInt()}%",
+                                        fontSize = 13.sp, color = Sub)
+                                } else LinearProgressIndicator(Modifier.fillMaxWidth())
                             }
                             // Same download states as DustSkip: one download at a
                             // time (other apps disabled), percent on the button,
@@ -655,9 +665,10 @@ suspend fun testGoogle(tracker: ConnTracker<HttpURLConnection>): String {
                                 Spacer(Modifier.width(10.dp))
                                 PillBtn("开源代码") { appMsg = openUrl(ctx, app.sourceUrl) ?: "" }
                             }
-                            if (dl.msg.isNotEmpty()) {
+                            val shownMsg = dl.msg.removePrefix(dl.note)
+                            if (shownMsg.isNotEmpty()) {
                                 Spacer(Modifier.height(6.dp))
-                                Text(dl.msg, fontSize = 12.sp,
+                                Text(shownMsg, fontSize = 12.sp,
                                     color = if (dl.busy || dl.installOpened || dl.cancelled || dl.readyApk != null) Sub else Red)
                             }
                         }

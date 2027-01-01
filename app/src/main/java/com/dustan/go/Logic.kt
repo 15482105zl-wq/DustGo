@@ -23,36 +23,41 @@ val COMPONENTS = listOf(
 /** Huawei dialog direct-download entries, in display order (GBox first, GSpace backup). */
 val HUAWEI_COMPONENTS = COMPONENTS.drop(3)
 
+data class OpenAppChunk(val name: String, val size: Long, val sha256: String, val ref: String)
 data class OpenApp(val id: String, val name: String, val pkg: String, val desc: String,
                    val downloadUrl: String, val sourceUrl: String, val size: Long,
                    val sha256: String, val certSha256: Set<String>, val version: String,
-                   val abi: String? = null)
+                   val abi: String? = null,
+                   /** Domestic mirror addresses for this exact build, tried before GitHub. */
+                   val mirrorUrls: List<String> = emptyList(),
+                   /** DustOra chunked mirror (jsDelivr single-file cap), tried before GitHub. */
+                   val mirrorChunks: List<OpenAppChunk> = emptyList())
 
 /** Sibling open-source apps shown in About. Download runs in-app (progress + installer); the latest formal release is resolved dynamically at download time, these pinned values are only the offline fallback. Copy never pins a version number. */
 val OPEN_APPS = listOf(
     OpenApp(
         "dustora", "DustOra", "com.dustan.dustora",
         "本地语音输入法：按住说话转文字，离线识别，语音不出手机；自动加标点、智能整理口语，还有 AI 改写。仅支持 arm64 机型。开源免费",
-        "https://github.com/15482105zl-wq/DustOra/releases/download/2.0.60/DustOra-2.0.60-arm64-v8a.apk",
-        "https://github.com/15482105zl-wq/DustOra", 86879761,
-        "05c43edaf8b507e610698be6d25294b84a987733e0d8a28167e46b27d38fd77c",
-        setOf("c95a5636c8092fc4e51130e6d6cf9e907e08e85590026ced3e5f5aac691bb563"), "2.0.60", "arm64-v8a",
+        "https://github.com/15482105zl-wq/DustOra/releases/download/2.0.67/DustOra-2.0.67-arm64-v8a.apk",
+        "https://github.com/15482105zl-wq/DustOra", 87542284,
+        "e0ea7b61fb630ffaf9390b2de5a603208021194ab1618441bee591c354d3bbcf",
+        setOf("c95a5636c8092fc4e51130e6d6cf9e907e08e85590026ced3e5f5aac691bb563"), "2.0.67", "arm64-v8a",
     ),
     OpenApp(
         "dustskip", "DustSkip", "com.dustan.skipread",
         "五项功能：自动跳广告、通知朗读、来电免打扰、运营商静默（支持部分品牌）、Dust 岛。Dust 岛通知、来电、听歌、充电都能上岛显示，默认关闭。来电免打扰与运营商静默需要 Shizuku、安卓 13 以上，默认关闭。通知朗读与 DustSpeak 二选一，不要两个同时开。开源免费",
-        "https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.21/dustskip-v1.7.21.apk",
-        "https://github.com/15482105zl-wq/DustSkip", 5351310,
-        "4b9f97f00e0c9be561b04e1dc98d2f38b542c78978526d7df08dc2c56546b83b",
-        setOf("a33024ce21dbac49fc7c23da9f1c7d1fbde188770b3bf24be6311c056fc6770e"), "1.7.21",
+        "https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.45/dustskip-v1.7.45.apk",
+        "https://github.com/15482105zl-wq/DustSkip", 5458454,
+        "91af557bc65765263858cf557a6f36e14f84ba59c63354279f0d2fac6c6d6310",
+        setOf("a33024ce21dbac49fc7c23da9f1c7d1fbde188770b3bf24be6311c056fc6770e"), "1.7.45",
     ),
     OpenApp(
         "dustspeak", "DustSpeak", "com.dustan.speak",
         "通知朗读：来通知就念给你听，只念勾选的应用，开车或忙时不用看手机；最近通知记录只存在本机。与 DustSkip 的通知朗读二选一，不要两个同时开。开源免费",
-        "https://github.com/15482105zl-wq/DustSpeak/releases/download/v1.0.19/DustSpeak-1.0.19.apk",
+        "https://github.com/15482105zl-wq/DustSpeak/releases/download/v1.0.22/DustSpeak-1.0.22.apk",
         "https://github.com/15482105zl-wq/DustSpeak", 6710531,
-        "270a392094a7bff1ddafa11a454557801d62473b79bbd148fa13e9d87009bc91",
-        setOf("8526a9d3ef728d0952caf56f946a420be48e082cca55025f712a418f47c6af71"), "1.0.19",
+        "aa1cda3042b53aa1c0866f491d0f9370af50bc4f2cfb388bd0f476d72d905cfa",
+        setOf("8526a9d3ef728d0952caf56f946a420be48e082cca55025f712a418f47c6af71"), "1.0.22",
     ),
 )
 
@@ -81,6 +86,133 @@ fun openAppReleasePageUrl(app: OpenApp): String = app.sourceUrl + "/releases/lat
 /** GitHub API latest-release address for a sibling app, derived from its source repo. */
 fun openAppLatestApiUrl(app: OpenApp): String =
     "https://api.github.com/repos/" + app.sourceUrl.removePrefix("https://github.com/") + "/releases/latest"
+
+/** Domestic mirror index for a sibling app (jsDelivr hosts first, raw last). */
+fun openAppMirrorIndexUrls(app: OpenApp): List<String> {
+    val repo = app.sourceUrl.removePrefix("https://github.com/")
+    val path = if (app.id == "dustora") "update/latest.json" else "update/index.json"
+    return JSDELIVR_HOSTS.map { "https://$it/gh/$repo@main/$path" } +
+        "https://raw.githubusercontent.com/$repo/main/$path"
+}
+
+/** Expected GitHub asset address for [version]; mirror indexes must match it exactly. */
+fun openAppExpectedUrl(app: OpenApp, version: String): String = when (app.id) {
+    "dustora" -> app.sourceUrl + "/releases/download/" + version +
+        "/DustOra-" + version + "-arm64-v8a.apk"
+    "dustskip" -> app.sourceUrl + "/releases/download/v" + version +
+        "/dustskip-v" + version + ".apk"
+    else -> app.sourceUrl + "/releases/download/v" + version +
+        "/DustSpeak-" + version + ".apk"
+}
+
+/** Mirror single-file address (Skip/Speak mirror branch), expanded over jsDelivr hosts. */
+fun openAppMirrorFileUrls(app: OpenApp): List<String> = when (app.id) {
+    "dustskip" -> expandJsDelivr("https://cdn.jsdelivr.net/gh/15482105zl-wq/DustSkip@mirror/dustskip.apk")
+    "dustspeak" -> expandJsDelivr("https://cdn.jsdelivr.net/gh/15482105zl-wq/DustSpeak@mirror/dustspeak.apk")
+    else -> emptyList()
+}
+
+/** Chunk addresses on the four jsDelivr hosts, pinned to the shard commit. */
+fun openAppChunkUrls(chunk: OpenAppChunk): List<String> =
+    JSDELIVR_HOSTS.map { "https://$it/gh/15482105zl-wq/DustOra@${chunk.ref}/${chunk.name}" }
+
+/**
+ * Pinned DustOra fallback chunks by mirror branch name (no per-chunk hash known
+ * offline; the whole-APK hash still gates). Only used when both the mirror
+ * index and GitHub are unreachable; a newer mirror build fails the hash and
+ * the caller falls through to the GitHub asset.
+ */
+fun openAppPinnedChunks(app: OpenApp): List<OpenAppChunk> {
+    if (app.id != "dustora") return emptyList()
+    val chunkSize = 8L * 1024 * 1024
+    val count = ((app.size + chunkSize - 1) / chunkSize).toInt()
+    if (count !in 1..64) return emptyList()
+    return (0 until count).map { i ->
+        val size = minOf(chunkSize, app.size - i * chunkSize)
+        OpenAppChunk(app.version + "/part-" + i.toString().padStart(3, '0') + ".bin",
+            size, "", "update-mirror-" + (i / 5 + 1))
+    }
+}
+
+/** Download order: domestic mirror first, GitHub asset last. */
+fun openAppDownloadUrls(app: OpenApp): List<String> =
+    (app.mirrorUrls.ifEmpty { openAppMirrorFileUrls(app) } + app.downloadUrl).distinct()
+
+/**
+ * Parse a sibling mirror index (DustOra latest.json / Skip+Speak index.json).
+ * Version must be formal and not older than pinned, size/hash sane, GitHub
+ * address exact for that version, mirror data strictly validated (chunk sizes
+ * sum to the APK, names/refs pinned, shard totals under the jsDelivr cap).
+ * Anything off returns null; caller tries GitHub, then the pinned fallback.
+ */
+fun parseOpenAppMirrorIndex(app: OpenApp, json: String): OpenApp? = try {
+    if (!jsonDepthOk(json)) null else {
+    val o = JSONObject(json)
+    val version = (o.optString("version").ifBlank { o.optString("versionName") }).trim()
+    if (!isFormalVersion(version) || compareVersion(version, app.version) < 0) null
+    else if (app.id == "dustora") {
+        val assets = o.optJSONArray("assets")
+        var found: OpenApp? = null
+        if (assets != null) for (i in 0 until assets.length()) {
+            val a = assets.optJSONObject(i) ?: continue
+            val name = a.optString("name")
+            if (name != "DustOra-$version-arm64-v8a.apk") continue
+            val size = a.optLong("size")
+            val sha = a.optString("sha256").trim().lowercase()
+            if (size !in 1..MAX_APK_SIZE || !isSha256Hex(sha)) continue
+            val mirror = a.optJSONObject("mirror")
+            val chunkSize = mirror?.optLong("chunkSize") ?: 0L
+            val chunksJson = mirror?.optJSONArray("chunks")
+            var chunks: List<OpenAppChunk> = emptyList()
+            if (mirror != null && chunksJson != null && chunkSize in 1..20_000_000L &&
+                chunksJson.length() in 1..64) {
+                val parsed = mutableListOf<OpenAppChunk>()
+                var ok = true
+                for (j in 0 until chunksJson.length()) {
+                    val c = chunksJson.optJSONObject(j)
+                    val cname = c?.optString("name") ?: ""
+                    val csize = c?.optLong("size") ?: 0L
+                    val csha = c?.optString("sha256")?.trim()?.lowercase() ?: ""
+                    val ref = c?.optString("ref")?.trim()?.lowercase() ?: ""
+                    if (cname != version + "/part-" + j.toString().padStart(3, '0') + ".bin" ||
+                        csize !in 1..20_000_000L || !isSha256Hex(csha) ||
+                        !ref.matches(Regex("[0-9a-f]{40}"))) { ok = false; break }
+                    parsed += OpenAppChunk(cname, csize, csha, ref)
+                }
+                if (ok && parsed.sumOf { it.size } == size &&
+                    parsed.dropLast(1).all { it.size == chunkSize } &&
+                    parsed.groupBy { it.ref }.values.all { s -> s.sumOf { it.size } <= 50_000_000L })
+                    chunks = parsed
+            }
+            found = app.copy(downloadUrl = openAppExpectedUrl(app, version), size = size,
+                sha256 = sha, version = version, mirrorChunks = chunks)
+            break
+        }
+        found
+    } else {
+        val size = o.optLong("fileSize")
+        val sha = o.optString("sha256").trim().lowercase()
+        val url = o.optString("downloadUrl").trim()
+        val mirrorUrl = o.optString("mirrorDownloadUrl").trim()
+        val expectedMirror = openAppMirrorFileUrls(app).firstOrNull()
+            ?.replace(JSDELIVR_HOSTS.first(), "cdn.jsdelivr.net")
+        if (size !in 1..MAX_APK_SIZE || !isSha256Hex(sha) ||
+            url != openAppExpectedUrl(app, version) ||
+            (mirrorUrl.isNotEmpty() && mirrorUrl != expectedMirror)) null
+        else app.copy(downloadUrl = url, size = size, sha256 = sha, version = version,
+            mirrorUrls = openAppMirrorFileUrls(app))
+    }
+    }
+} catch (e: Exception) { null } catch (e: StackOverflowError) { null }
+
+/** Newest of mirror/GitHub resolutions; mirror wins ties (it carries mirror data). */
+fun pickOpenAppResolved(mirror: OpenApp?, github: OpenApp?): OpenApp? = when {
+    mirror == null -> github
+    github == null -> mirror
+    compareVersion(mirror.version, github.version) >= 0 -> mirror
+    else -> github.copy(mirrorUrls = openAppMirrorFileUrls(github),
+        mirrorChunks = if (github.id == "dustora") openAppPinnedChunks(github) else emptyList())
+}
 
 /** A SHA-256 digest is exactly 64 hex chars; anything else is never trusted. */
 fun isSha256Hex(s: String?): Boolean =
@@ -606,10 +738,11 @@ fun pickNewestConfig(candidates: List<List<PkgEntry>>): List<PkgEntry>? {
 }
 
 /** jsDelivr serves the same gh path from three hosts; expand a cdn url to all three. */
-val JSDELIVR_HOSTS = listOf("cdn.jsdelivr.net", "fastly.jsdelivr.net", "gcore.jsdelivr.net")
-fun expandJsDelivr(url: String): List<String> =
-    if ("cdn.jsdelivr.net" in url) JSDELIVR_HOSTS.map { url.replace("cdn.jsdelivr.net", it) }
-    else listOf(url)
+val JSDELIVR_HOSTS = listOf("fastly.jsdelivr.net", "gcore.jsdelivr.net", "testingcf.jsdelivr.net", "cdn.jsdelivr.net")
+fun expandJsDelivr(url: String): List<String> {
+    val host = JSDELIVR_HOSTS.firstOrNull { "https://$it/" in url } ?: return listOf(url)
+    return JSDELIVR_HOSTS.map { url.replace(host, it) }
+}
 
 /** play.googleapis.com/generate_204 measured 204 on a working Google network (2026-12-28, curl). */
 fun playProbeOk(code: Int): Boolean = code == 204
@@ -740,7 +873,10 @@ fun isAllowedDownloadUrl(url: String): Boolean {
     if ('%' in path || '\\' in path || path.split('/').any { it == "." || it == ".." }) return false
     return when (uri.host) {
         in JSDELIVR_HOSTS -> Regex(
-            "/gh/15482105zl-wq/DustGo@mirror/dustgo-\\d+(\\.\\d+){0,5}\\.apk").matches(path)
+            "/gh/15482105zl-wq/(DustGo@mirror/dustgo-\\d+(\\.\\d+){0,5}\\.apk" +
+            "|DustSkip@mirror/dustskip\\.apk|DustSpeak@mirror/dustspeak\\.apk" +
+            "|DustOra@[0-9a-f]{40}/\\d+(\\.\\d+){0,5}/part-\\d{3}\\.bin" +
+            "|DustOra@update-mirror-\\d+/\\d+(\\.\\d+){0,5}/part-\\d{3}\\.bin)").matches(path)
         "raw.githubusercontent.com" -> Regex(
             "/15482105zl-wq/DustGo/mirror/dustgo-\\d+(\\.\\d+){0,5}\\.apk").matches(path)
         "github.com" -> Regex(

@@ -126,7 +126,47 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- open-source dialog visibility (installer must not pop up after it closes) ----
     var openAppsDialogOpen by mutableStateOf(false); private set
-    fun onOpenAppsDialogVisibility(open: Boolean) { openAppsDialogOpen = open }
+    private var openAppResolveJobs: List<Job> = emptyList()
+    fun onOpenAppsDialogVisibility(open: Boolean) {
+        openAppsDialogOpen = open
+        if (!open) { openAppResolveJobs.forEach { it.cancel() }; openAppResolveJobs = emptyList() }
+    }
+
+    /**
+     * Dialog open: resolve each sibling's latest formal build (mirror first,
+     * GitHub in parallel) so the card shows name + version, or the pinned
+     * fallback note when neither answers — same as DustOra. Never touches a
+     * busy/ready download state.
+     */
+    fun resolveOpenAppVersions() {
+        if (openAppResolveJobs.any { it.isActive }) return
+        openAppResolveJobs = OPEN_APPS.map { app ->
+            viewModelScope.launch {
+                val key = openAppKey(app)
+                val before = dlOf(key)
+                if (before?.busy == true || before?.readyApk != null) return@launch
+                val tracker = ConnTracker<HttpURLConnection> { it.disconnect() }
+                try {
+                    val resolved = withContext(Dispatchers.IO) {
+                        val m = async { runCatchingNC { fetchOpenAppMirror(app, tracker) }.getOrNull() }
+                        val g = async { runCatchingNC {
+                            parseOpenAppLatest(app,
+                                fetchTextTracked(openAppLatestApiUrl(app), tracker))
+                        }.getOrNull() }
+                        pickOpenAppResolved(m.await(), g.await())
+                    }
+                    val cur = dlOf(key)
+                    if (cur?.busy == true || cur?.readyApk != null) return@launch
+                    val note = if (resolved == null)
+                        "未能确认最新版，以下为内置的正式版 ${app.version}，可下载安装。" else ""
+                    setDl(key, (cur ?: DlState()).copy(
+                        targetVersion = (resolved ?: app).version, note = note))
+                } catch (e: CancellationException) {
+                    Thread { tracker.closeAndDisconnectAll() }.start(); throw e
+                }
+            }
+        }
+    }
 
     // ---- update ----
     var updateInfo by mutableStateOf<ReleaseInfo?>(null); private set
@@ -480,13 +520,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 // at download time; any failure falls back to the pinned values,
                 // so a sibling release never leaves this app a version behind.
                 val tracker = newTracker(key)
+                // Domestic mirror index and GitHub latest in parallel, newest
+                // wins (mirror on ties — it carries the mirror download data);
+                // both failing falls back to the pinned formal build, said plainly.
                 val resolved = withContext(Dispatchers.IO) {
-                    runCatchingNC {
-                        parseOpenAppLatest(app, fetchTextTracked(openAppLatestApiUrl(app), tracker))
-                    }.getOrNull()
+                    val mirrorDeferred = async {
+                        runCatchingNC { fetchOpenAppMirror(app, tracker) }.getOrNull() }
+                    val githubDeferred = async {
+                        runCatchingNC {
+                            parseOpenAppLatest(app,
+                                fetchTextTracked(openAppLatestApiUrl(app), tracker))
+                        }.getOrNull() }
+                    pickOpenAppResolved(mirrorDeferred.await(), githubDeferred.await())
                 }
                 val fallbackNote = if (resolved == null)
-                    "未能确认最新正式版，按已知正式版处理。" else ""
+                    "未能确认最新版，以下为内置的正式版 ${app.version}，可下载安装。" else ""
                 val resolvedApp = resolved ?: app
                 if (!guard.isCurrent(gen)) return@run
                 // Installed check BEFORE publishing targetVersion: while the
@@ -509,16 +557,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) { cleanupOpenAppCacheRechecked(dst.parentFile!!) }
                 if (!guard.isCurrent(gen)) return@run
                 var lastF = -1f; var lastMs = 0L
-                val result = downloadSingle(dst, listOf(resolvedApp.downloadUrl), resolvedApp.size,
-                    resolvedApp.sha256, label = resolvedApp.name, tracker = tracker) { f, m ->
+                val progress: suspend (Float, String) -> Unit = { f, m ->
                     val now = System.currentTimeMillis()
-                    if (!shouldEmitProgress(lastF, lastMs, f, now)) return@downloadSingle
+                    if (shouldEmitProgress(lastF, lastMs, f, now)) {
                     lastF = f; lastMs = now
                     withContext(Dispatchers.Main) {
                         if (guard.isCurrent(gen))
                             setDl(key, DlState(busy = true, fraction = f, msg = fallbackNote + m,
                                 targetVersion = resolvedApp.version, note = fallbackNote))
                     }
+                    }
+                }
+                // Domestic mirror first (DustOra chunks / Skip+Speak mirror file),
+                // GitHub asset as the fallback when the mirror cannot deliver.
+                var result = if (resolvedApp.id == "dustora")
+                    downloadOpenAppChunks(dst, resolvedApp, tracker, progress)
+                else downloadSingle(dst, openAppDownloadUrls(resolvedApp), resolvedApp.size,
+                    resolvedApp.sha256, label = resolvedApp.name, tracker = tracker,
+                    preserveOrder = true, onProgress = progress)
+                if (result is DlResult.Failed && resolvedApp.id == "dustora" &&
+                    "存储" !in result.message && guard.isCurrent(gen)) {
+                    lastF = -1f; lastMs = 0L
+                    result = downloadSingle(dst, listOf(resolvedApp.downloadUrl),
+                        resolvedApp.size, resolvedApp.sha256, label = resolvedApp.name,
+                        tracker = tracker, preserveOrder = true, onProgress = progress)
                 }
                 if (!guard.isCurrent(gen)) return@run
                 when (result) {
@@ -594,6 +656,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) { // file deletion never runs on the main thread
                     File(File(ctx.cacheDir, "openapps"), app.id + ".apk").delete()
                     File(File(ctx.cacheDir, "openapps"), app.id + ".apk.tmp").delete()
+                    File(File(ctx.cacheDir, "openapps"), app.id + "-chunks")
+                        .listFiles()?.forEach { it.delete() }
                 }
                 if (!guard.isCurrent(gen)) return@launch // cancelled during delete: don't restart
                 setDl(key, DlState())

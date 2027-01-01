@@ -113,6 +113,170 @@ fun fetchTextTracked(url: String, tracker: ConnTracker<HttpURLConnection>,
 }
 
 /**
+ * Domestic mirror index first: all jsDelivr hosts + raw in parallel (caches
+ * disagree, a stale host must not cover a newer one), short timeouts, take
+ * the newest valid parse; grace window after the first valid answer, hard
+ * cap overall. Null when every address fails — caller tries GitHub next.
+ */
+fun fetchOpenAppMirror(app: OpenApp, tracker: ConnTracker<HttpURLConnection>): OpenApp? {
+    val urls = openAppMirrorIndexUrls(app)
+    val pool = java.util.concurrent.Executors.newFixedThreadPool(
+        minOf(urls.size, 8)) { r -> Thread(r, "dustgo-mirror").apply { isDaemon = true } }
+    try {
+        val futures = urls.map { u ->
+            pool.submit<OpenApp?> {
+                val c = openConn(u, tracker, connectMs = 5_000, readMs = 5_000)
+                try {
+                    if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
+                    parseOpenAppMirrorIndex(app, readConnText(c, MAX_TEXT_BYTES))
+                        ?: throw IOException("invalid mirror index")
+                } finally { c.disconnect(); tracker.unregister(c) }
+            }
+        }
+        val valid = mutableListOf<OpenApp>()
+        val startMs = System.currentTimeMillis()
+        var firstValidMs = 0L
+        while (true) {
+            var pending = false
+            for (f in futures) {
+                if (!f.isDone) { pending = true; continue }
+                if (f.isCancelled) continue
+                runCatching { f.get() }.getOrNull()?.let { r ->
+                    if (valid.none { it.version == r.version && it.sha256 == r.sha256 }) {
+                        valid += r
+                        if (firstValidMs == 0L) firstValidMs = System.currentTimeMillis()
+                    }
+                }
+            }
+            val now = System.currentTimeMillis()
+            if (!pending) break
+            if (valid.isNotEmpty() && now - firstValidMs >= 3_000) break
+            if (now - startMs >= 12_000) break
+            Thread.sleep(50)
+        }
+        futures.forEach { it.cancel(true) }
+        return valid.maxWithOrNull { a, b -> compareVersion(a.version, b.version) }
+    } finally { pool.shutdownNow() }
+}
+
+/**
+ * DustOra chunked mirror: parts sequential from jsDelivr hosts, each part
+ * size/hash verified when the index gave a hash (pinned fallback parts have
+ * none — the whole-APK hash gates), verified parts are reused on retry,
+ * assembled APK hash-verified before it replaces [dst]. Any failure returns
+ * Failed and the caller falls through to the GitHub asset; cancellation
+ * propagates and held parts stay for resume.
+ */
+suspend fun downloadOpenAppChunks(
+    dst: File, app: OpenApp, tracker: ConnTracker<HttpURLConnection>,
+    onProgress: suspend (Float, String) -> Unit,
+): DlResult = withContext(Dispatchers.IO) {
+    val chunks = app.mirrorChunks.ifEmpty { openAppPinnedChunks(app) }
+    if (chunks.isEmpty() || chunks.sumOf { it.size } != app.size)
+        return@withContext DlResult.Failed("镜像分块不对劲")
+    val parent = dst.parentFile ?: return@withContext DlResult.Failed("下载失败")
+    parent.mkdirs()
+    // Already-assembled verified APK: reuse, no re-download.
+    val job = currentCoroutineContext()[kotlinx.coroutines.Job]
+    val checkActive: () -> Unit = {
+        if (job?.isActive == false) throw CancellationException("cancelled") }
+    if (dst.exists() && dst.length() == app.size &&
+        sha256Hex(dst, checkActive).equals(app.sha256, true))
+        return@withContext DlResult.Ready(dst)
+    val dir = File(parent, app.id + "-chunks").apply { mkdirs() }
+    // Parts of another version are useless; drop them (keep current parts and
+    // their resume tmp/sidecar) before measuring space.
+    val keepNames = chunks.flatMap { c ->
+        val n = c.name.substringAfter('/'); listOf(n, n + ".tmp", n + ".tmp.src") }.toSet()
+    dir.listFiles()?.forEach { f -> if (f.isFile && f.name !in keepNames) f.delete() }
+    // Assembly needs a second full copy beside the parts; fail plainly up
+    // front instead of after downloading every chunk.
+    val freeNow = StatFs(parent.absolutePath).availableBytes
+    if (freeNow < app.size) return@withContext DlResult.Failed(
+        "手机存储空间不够，还差约 ${(app.size - freeNow) / (1024 * 1024) + 1} MB，请清理后再下载。")
+    var doneBytes = 0L
+    for ((i, chunk) in chunks.withIndex()) {
+        checkActive()
+        val part = File(dir, chunk.name.substringAfter('/'))
+        val urls = if (chunk.ref.matches(Regex("[0-9a-f]{40}"))) openAppChunkUrls(chunk)
+            else JSDELIVR_HOSTS.map {
+                "https://$it/gh/15482105zl-wq/DustOra@${chunk.ref}/${chunk.name}" }
+        val base = doneBytes
+        val result = if (isSha256Hex(chunk.sha256))
+            downloadSingle(part, urls, chunk.size, chunk.sha256,
+                label = app.name, tracker = tracker, preserveOrder = true) { f, _ ->
+                onProgress((base + f * chunk.size) / app.size,
+                    "正在下载${app.name} ${(base + f * chunk.size) / (1024 * 1024)} / ${app.size / (1024 * 1024)} MB")
+            }
+        else downloadSingleNoHash(part, urls, chunk.size, app.name, tracker) { f, _ ->
+            onProgress((base + f * chunk.size) / app.size,
+                "正在下载${app.name} ${(base + f * chunk.size) / (1024 * 1024)} / ${app.size / (1024 * 1024)} MB")
+        }
+        if (result is DlResult.Failed) return@withContext result
+        doneBytes += chunk.size
+        onProgress(doneBytes.toFloat() / app.size,
+            "正在下载${app.name} ${doneBytes / (1024 * 1024)} / ${app.size / (1024 * 1024)} MB")
+    }
+    checkActive()
+    val free = StatFs(parent.absolutePath).availableBytes
+    if (free < app.size) return@withContext DlResult.Failed(
+        "手机存储空间不够，还差约 ${(app.size - free) / (1024 * 1024) + 1} MB，请清理后再下载。")
+    val tmp = File(parent, dst.name + ".tmp")
+    try {
+        tmp.outputStream().use { out ->
+            for (chunk in chunks) {
+                checkActive()
+                File(dir, chunk.name.substringAfter('/')).inputStream().use { it.copyTo(out) }
+            }
+        }
+        if (tmp.length() != app.size ||
+            !sha256Hex(tmp, checkActive).equals(app.sha256, true)) {
+            tmp.delete(); dir.listFiles()?.forEach { it.delete() }
+            return@withContext DlResult.Failed("${app.name}安装包校验没通过，已清掉坏文件，请重新下载。")
+        }
+        renameChecked(tmp, dst, app.size, app.sha256, checkActive)
+        dir.listFiles()?.forEach { it.delete() }
+        DlResult.Ready(dst)
+    } catch (e: CancellationException) { throw e }
+    catch (e: Exception) { tmp.delete(); DlResult.Failed("下载出错：${e.message ?: "未知错误"}，请重试。") }
+}
+
+/** Chunk without a known hash: size-capped fetch, whole-APK hash gates later. */
+private suspend fun downloadSingleNoHash(
+    dst: File, urls: List<String>, expectedSize: Long, label: String,
+    tracker: ConnTracker<HttpURLConnection>,
+    onProgress: suspend (Float, String) -> Unit,
+): DlResult {
+    if (dst.exists() && dst.length() == expectedSize) return DlResult.Ready(dst)
+    if (dst.exists()) dst.delete()
+    var lastErr = ""
+    for (url in urls.filter { isAllowedDownloadUrl(it) }.distinct()) {
+        currentCoroutineContext().ensureActive()
+        try {
+            val c = openConn(url, tracker)
+            try {
+                if (c.responseCode !in 200..299) throw IOException("HTTP ${c.responseCode}")
+                var got = 0L
+                c.inputStream.use { input -> java.io.FileOutputStream(dst).use { out ->
+                    val buf = ByteArray(1 shl 16)
+                    while (true) { val n = input.read(buf); if (n < 0) break
+                        got += n
+                        if (got > expectedSize) throw IOException("下载数据超出预期大小")
+                        out.write(buf, 0, n); currentCoroutineContext().ensureActive()
+                        onProgress(got.toFloat() / expectedSize, "正在下载$label")
+                    }
+                } }
+            } finally { c.disconnect(); tracker.unregister(c) }
+            if (dst.length() == expectedSize) return DlResult.Ready(dst)
+            lastErr = "size mismatch"; dst.delete()
+        } catch (e: CancellationException) { dst.delete(); throw e }
+        catch (e: Exception) { lastErr = e.message ?: ""; dst.delete() }
+    }
+    return DlResult.Failed("${label}下载失败，请检查网络后重试。" +
+        if (lastErr.isNotBlank()) "（$lastErr）" else "")
+}
+
+/**
  * Fetch + parse the package config from every address concurrently, with a
  * tight per-address timeout (5s connect + 5s read, vs the 30s total budget):
  * one hung address can no longer eat the whole budget while the backups wait
@@ -522,6 +686,7 @@ suspend fun downloadSingle(
     dst: File, urls: List<String>, expectedSize: Long, expectedSha256: String,
     label: String = "新版",
     tracker: ConnTracker<HttpURLConnection>,
+    preserveOrder: Boolean = false,
     onProgress: suspend (Float, String) -> Unit,
 ): DlResult = withContext(Dispatchers.IO) {
     var reservation: StorageReservations.Reservation? = null
@@ -533,7 +698,10 @@ suspend fun downloadSingle(
         val parent = dst.parentFile
             ?: return@withContext DlResult.Failed("${label}下载失败，请检查网络后重试。")
         parent.mkdirs()
-        val sources = orderUrls(urls, PreferredSource.host)
+        // Mirror-first callers keep their order; a remembered GitHub host
+        // must not jump ahead of the domestic mirror.
+        val sources = (if (preserveOrder) httpsOnly(urls)
+            else orderUrls(urls, PreferredSource.host))
             .filter { isAllowedDownloadUrl(it) }.distinct()
         if (sources.isEmpty())
             return@withContext DlResult.Failed("${label}下载地址不对劲，已停止下载，请稍后再试。")
