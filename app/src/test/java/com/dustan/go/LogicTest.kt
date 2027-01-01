@@ -406,6 +406,19 @@ class LogicTest {
 
     @Test fun feedbackUrlIsMutualAidForum() {
         assertEquals("https://dustan.lovable.app/vip?forum=1", FEEDBACK_URL)
+        // 关于页最上面：问题反馈行必须排在版本行与开源项目卡之前。
+        val src = listOf(
+            java.io.File("src/main/java/com/dustan/go/MainActivity.kt"),
+            java.io.File("app/src/main/java/com/dustan/go/MainActivity.kt"),
+        ).firstOrNull { it.isFile }?.readText()
+        if (src != null) {
+            val feedback = src.indexOf("ListRow(\"问题反馈\"")
+            val version = src.indexOf("版本 ${'$'}{BuildConfig.VERSION_NAME}")
+            val openCard = src.indexOf("Text(\"开源项目\"")
+            assertTrue(feedback in 0 until version)
+            assertTrue(feedback < openCard)
+            assertEquals(feedback, src.lastIndexOf("ListRow(\"问题反馈\""))
+        }
     }
 
     @Test fun cleanupOpenAppCacheNeverDeletesInUseSibling() {

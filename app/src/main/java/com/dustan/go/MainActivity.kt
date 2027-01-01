@@ -533,6 +533,9 @@ suspend fun testGoogle(tracker: ConnTracker<HttpURLConnection>): String {
         Text("谷歌框架助手\n检测、下载、更新谷歌三件套，附免费订阅领取入口。",
             fontSize = 13.sp, color = Sub, textAlign = TextAlign.Center)
         Spacer(Modifier.height(20.dp))
+        // 问题反馈放关于页最上面，图标介绍之后第一个入口。
+        ListRow("问题反馈", "遇到问题到互助专区发帖反馈") { msg = openUrl(ctx, FEEDBACK_URL) ?: "" }
+        if (msg.isNotEmpty()) Text(msg, fontSize = 13.sp, color = Red, textAlign = TextAlign.Center)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("版本 ${BuildConfig.VERSION_NAME}", fontSize = 13.sp, color = Sub)
             Spacer(Modifier.width(14.dp))
@@ -589,8 +592,6 @@ suspend fun testGoogle(tracker: ConnTracker<HttpURLConnection>): String {
         if (openAppHint != null && !showApps)
             Text(openAppHint, fontSize = 13.sp, color = Amber, fontWeight = FontWeight.Bold)
         ListRow("官方网站", "dustan.lovable.app") { msg = openUrl(ctx, SITE) ?: "" }
-        ListRow("问题反馈", "遇到问题到互助专区发帖反馈") { msg = openUrl(ctx, FEEDBACK_URL) ?: "" }
-        if (msg.isNotEmpty()) Text(msg, fontSize = 13.sp, color = Red, textAlign = TextAlign.Center)
     }
     if (showApps) {
         AlertDialog(

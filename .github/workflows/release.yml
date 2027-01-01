@@ -117,7 +117,7 @@ jobs:
             - 谷歌三件套自动检测、直连下载更新，装完回来自动检测
             - 华为鸿蒙方案弹窗：GBox 首选、GSpace 备选，均可直连下载
             - 应用内更新：打开自动查新版，下载后校验大小与 SHA-256 再安装
-            - 关于页新增问题反馈入口
+            - 关于页问题反馈入口移至顶部
       - name: Remove temporary keystore
         if: always()
         run: rm -f /tmp/dustgo.jks
