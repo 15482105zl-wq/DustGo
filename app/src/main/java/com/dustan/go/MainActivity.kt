@@ -589,6 +589,7 @@ suspend fun testGoogle(tracker: ConnTracker<HttpURLConnection>): String {
         if (openAppHint != null && !showApps)
             Text(openAppHint, fontSize = 13.sp, color = Amber, fontWeight = FontWeight.Bold)
         ListRow("官方网站", "dustan.lovable.app") { msg = openUrl(ctx, SITE) ?: "" }
+        ListRow("问题反馈", "遇到问题到互助专区发帖反馈") { msg = openUrl(ctx, FEEDBACK_URL) ?: "" }
         if (msg.isNotEmpty()) Text(msg, fontSize = 13.sp, color = Red, textAlign = TextAlign.Center)
     }
     if (showApps) {

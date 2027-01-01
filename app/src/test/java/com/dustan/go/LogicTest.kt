@@ -404,6 +404,10 @@ class LogicTest {
             "https://github.com/15482105zl-wq/DustSpeak/releases/download/v1.0.19/Other-1.0.19.apk"))
     }
 
+    @Test fun feedbackUrlIsMutualAidForum() {
+        assertEquals("https://dustan.lovable.app/vip?forum=1", FEEDBACK_URL)
+    }
+
     @Test fun cleanupOpenAppCacheNeverDeletesInUseSibling() {
         val dir = Files.createTempDirectory("openapps").toFile()
         try {

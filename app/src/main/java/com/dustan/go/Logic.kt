@@ -8,6 +8,9 @@ import java.security.MessageDigest
 
 enum class Status { OK, OUTDATED, MISSING, MISMATCH, DISABLED, UNKNOWN, UNVERIFIED }
 
+/** 问题反馈入口：互助专区直达地址，各开源应用统一。 */
+const val FEEDBACK_URL = "https://dustan.lovable.app/vip?forum=1"
+
 data class ComponentDef(val id: String, val name: String, val pkg: String, val desc: String)
 val COMPONENTS = listOf(
     ComponentDef("gsf", "服务框架", "com.google.android.gsf", "谷歌服务的基础，先装它。"),
