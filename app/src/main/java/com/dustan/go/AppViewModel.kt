@@ -36,7 +36,7 @@ data class DlState(val busy: Boolean = false, val fraction: Float = 0f, val msg:
                    // Version a busy download is actually fetching (dynamic latest
                    // once resolved); blank while still resolving = unknown, so a
                    // refresh finding the pinned build installed must not cancel it.
-                   val targetVersion: String = "",
+                   val targetVersion: String = "", val targetSize: Long = 0L,
                    // Fallback note that must survive a refresh clearing busy
                    // (dynamic latest unconfirmed + pinned already installed).
                    val note: String = "")
@@ -160,7 +160,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val note = if (resolved == null)
                         "未能确认最新版，以下为内置的正式版 ${app.version}，可下载安装。" else ""
                     setDl(key, (cur ?: DlState()).copy(
-                        targetVersion = (resolved ?: app).version, note = note))
+                        targetVersion = (resolved ?: app).version,
+                        targetSize = (resolved ?: app).size, note = note))
                 } catch (e: CancellationException) {
                     Thread { tracker.closeAndDisconnectAll() }.start(); throw e
                 }
@@ -381,7 +382,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val st = dlOf(id)
         setDl(id, DlState(msg = cancelledMsg, cancelled = true,
             readyApk = st?.readyApk, readySha256 = st?.readySha256 ?: "",
-            readyVersion = st?.readyVersion ?: ""))
+            readyVersion = st?.readyVersion ?: "",
+            targetVersion = st?.targetVersion ?: "", targetSize = st?.targetSize ?: 0L,
+            note = st?.note ?: ""))
     }
 
     fun installReady(id: String) {
@@ -426,7 +429,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     setDl(id, DlState(msg = if (openAppGate) "下载完成，点「安装」继续。" else "下载完成，点「继续安装」。",
                         readyApk = path, readySha256 = st.readySha256,
                         readyVersion = st.readyVersion,
-                        targetVersion = st.targetVersion, note = st.note))
+                        targetVersion = st.targetVersion, targetSize = st.targetSize, note = st.note))
                     return@launch
                 }
                 val err = openInstaller(ctx, File(path))
@@ -552,7 +555,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 // Target known now: refresh may only cancel if installed >= it.
                 setDl(key, DlState(busy = true, msg = fallbackNote + "准备下载…",
-                    targetVersion = resolvedApp.version, note = fallbackNote))
+                    targetVersion = resolvedApp.version, targetSize = resolvedApp.size,
+                    note = fallbackNote))
                 val dst = File(File(ctx.cacheDir, "openapps"), resolvedApp.id + ".apk")
                 withContext(Dispatchers.IO) { cleanupOpenAppCacheRechecked(dst.parentFile!!) }
                 if (!guard.isCurrent(gen)) return@run
@@ -564,7 +568,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     withContext(Dispatchers.Main) {
                         if (guard.isCurrent(gen))
                             setDl(key, DlState(busy = true, fraction = f, msg = fallbackNote + m,
-                                targetVersion = resolvedApp.version, note = fallbackNote))
+                                targetVersion = resolvedApp.version,
+                                targetSize = resolvedApp.size, note = fallbackNote))
                     }
                     }
                 }
@@ -594,7 +599,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             openAppsDialogOpen)
                             openUrl(ctx, openAppReleasePageUrl(resolvedApp)) == null else false
                         setDl(key, DlState(msg = fallbackNote + result.message +
-                            if (opened) "已打开发布页，请在里面选安装包。" else ""))
+                            if (opened) "已打开发布页，请在里面选安装包。" else "",
+                            targetVersion = resolvedApp.version,
+                            targetSize = resolvedApp.size, note = fallbackNote))
                     }
                     is DlResult.Ready -> {
                         val info = withContext(Dispatchers.IO) { archiveInfo(ctx, result.apk) }
@@ -620,14 +627,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                     readyApk = if (err != null) result.apk.absolutePath else null,
                                     installOpened = err == null, readySha256 = resolvedApp.sha256,
                                     readyVersion = resolvedApp.version,
-                                    targetVersion = resolvedApp.version))
+                                    targetVersion = resolvedApp.version,
+                                    targetSize = resolvedApp.size, note = fallbackNote))
                             }
                             else -> setDl(key, DlState(
                                 msg = fallbackNote + "下载完成，点「安装」继续。",
                                 readyApk = result.apk.absolutePath,
                                 readySha256 = resolvedApp.sha256,
                                 readyVersion = resolvedApp.version,
-                                targetVersion = resolvedApp.version))
+                                targetVersion = resolvedApp.version,
+                                targetSize = resolvedApp.size, note = fallbackNote))
                         }
                     }
                 }

@@ -37,7 +37,7 @@ data class OpenApp(val id: String, val name: String, val pkg: String, val desc: 
 val OPEN_APPS = listOf(
     OpenApp(
         "dustora", "DustOra", "com.dustan.dustora",
-        "本地语音输入法：按住说话转文字，离线识别，语音不出手机；自动加标点、智能整理口语，还有 AI 改写。仅支持 arm64 机型。开源免费",
+        "输入法，离线语音、手写、整句。",
         "https://github.com/15482105zl-wq/DustOra/releases/download/2.0.67/DustOra-2.0.67-arm64-v8a.apk",
         "https://github.com/15482105zl-wq/DustOra", 87542284,
         "e0ea7b61fb630ffaf9390b2de5a603208021194ab1618441bee591c354d3bbcf",
@@ -45,7 +45,7 @@ val OPEN_APPS = listOf(
     ),
     OpenApp(
         "dustskip", "DustSkip", "com.dustan.skipread",
-        "五项功能：自动跳广告、通知朗读、来电免打扰、运营商静默（支持部分品牌）、Dust 岛。Dust 岛通知、来电、听歌、充电都能上岛显示，默认关闭。来电免打扰与运营商静默需要 Shizuku、安卓 13 以上，默认关闭。通知朗读与 DustSpeak 二选一，不要两个同时开。开源免费",
+        "跳广告、通知朗读、来电免打扰、运营商静默、Dust 岛。",
         "https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.45/dustskip-v1.7.45.apk",
         "https://github.com/15482105zl-wq/DustSkip", 5458454,
         "91af557bc65765263858cf557a6f36e14f84ba59c63354279f0d2fac6c6d6310",
@@ -53,7 +53,7 @@ val OPEN_APPS = listOf(
     ),
     OpenApp(
         "dustspeak", "DustSpeak", "com.dustan.speak",
-        "通知朗读：来通知就念给你听，只念勾选的应用，开车或忙时不用看手机；最近通知记录只存在本机。与 DustSkip 的通知朗读二选一，不要两个同时开。开源免费",
+        "来通知就念给你听，只念勾选的应用。",
         "https://github.com/15482105zl-wq/DustSpeak/releases/download/v1.0.22/DustSpeak-1.0.22.apk",
         "https://github.com/15482105zl-wq/DustSpeak", 6710531,
         "aa1cda3042b53aa1c0866f491d0f9370af50bc4f2cfb388bd0f476d72d905cfa",
@@ -65,6 +65,15 @@ val OPEN_APPS = listOf(
  * Open-source dialog download button label, same states as DustSkip:
  * resolving, downloading with percent, downloaded (install), idle.
  */
+/** Card bottom-left: version and package size, pinned fallback included. */
+fun openAppVersionSize(version: String, size: Long): String {
+    val sizeText = if (size >= 1_000_000L) {
+        val tenths = (size * 10 + 500_000L) / 1_000_000L
+        "${tenths / 10}.${tenths % 10} MB"
+    } else "${(size + 999L) / 1000L} KB"
+    return "v$version · $sizeText"
+}
+
 fun openAppDownloadLabel(busy: Boolean, fraction: Float, ready: Boolean): String = when {
     busy && fraction > 0f -> "正在下载 ${(fraction.coerceIn(0f, 1f) * 100).toInt()}%"
     busy -> "正在查找下载…"

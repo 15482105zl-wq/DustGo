@@ -338,14 +338,14 @@ class LogicTest {
             assertFalse(app.desc.contains("1.0.22"))
             assertFalse(app.desc.contains("测试中"))
         }
-        assertEquals("本地语音输入法：按住说话转文字，离线识别，语音不出手机；自动加标点、智能整理口语，还有 AI 改写。仅支持 arm64 机型。开源免费", OPEN_APPS[0].desc)
-        assertEquals("五项功能：自动跳广告、通知朗读、来电免打扰、运营商静默（支持部分品牌）、Dust 岛。Dust 岛通知、来电、听歌、充电都能上岛显示，默认关闭。来电免打扰与运营商静默需要 Shizuku、安卓 13 以上，默认关闭。通知朗读与 DustSpeak 二选一，不要两个同时开。开源免费", OPEN_APPS[1].desc)
-        assertEquals("通知朗读：来通知就念给你听，只念勾选的应用，开车或忙时不用看手机；最近通知记录只存在本机。与 DustSkip 的通知朗读二选一，不要两个同时开。开源免费", OPEN_APPS[2].desc)
+        assertEquals("输入法，离线语音、手写、整句。", OPEN_APPS[0].desc)
+        assertEquals("跳广告、通知朗读、来电免打扰、运营商静默、Dust 岛。", OPEN_APPS[1].desc)
+        assertEquals("来通知就念给你听，只念勾选的应用。", OPEN_APPS[2].desc)
         assertTrue(OPEN_APPS[1].desc.contains("运营商静默"))
         assertTrue(OPEN_APPS[1].desc.contains("Dust 岛"))
         // DustSkip is five functions now, Dust island counted in, not an extra.
-        assertTrue(OPEN_APPS[1].desc.startsWith("五项功能："))
-        listOf("自动跳广告", "通知朗读", "来电免打扰", "运营商静默", "Dust 岛")
+        assertFalse(OPEN_APPS.any { it.name == "DustGo" })
+        listOf("跳广告", "通知朗读", "来电免打扰", "运营商静默", "Dust 岛")
             .forEach { assertTrue(OPEN_APPS[1].desc.contains(it)) }
         assertFalse(OPEN_APPS[1].desc.contains("四项"))
         assertFalse(OPEN_APPS[1].desc.contains("外加"))
@@ -373,7 +373,7 @@ class LogicTest {
         assertEquals(6710531L, OPEN_APPS[2].size)
         assertEquals("aa1cda3042b53aa1c0866f491d0f9370af50bc4f2cfb388bd0f476d72d905cfa",
             OPEN_APPS[2].sha256)
-        assertTrue(OPEN_APPS[2].desc.contains("二选一"))
+        assertTrue(OPEN_APPS[2].desc.contains("只念勾选的应用"))
     }
 
     @Test fun openAppDownloadStatesMatchDustSkip() {
@@ -383,6 +383,12 @@ class LogicTest {
         assertEquals("正在下载 100%", openAppDownloadLabel(true, 1.5f, false))
         assertEquals("安装", openAppDownloadLabel(false, 0f, true))
         assertEquals("下载安装包", openAppDownloadLabel(false, 0f, false))
+        // Card bottom-left: pinned fallback and resolved builds both show
+        // version and size.
+        assertEquals("v2.0.67 · 87.5 MB", openAppVersionSize(OPEN_APPS[0].version, OPEN_APPS[0].size))
+        assertEquals("v1.7.45 · 5.5 MB", openAppVersionSize(OPEN_APPS[1].version, OPEN_APPS[1].size))
+        assertEquals("v1.0.22 · 6.7 MB", openAppVersionSize(OPEN_APPS[2].version, OPEN_APPS[2].size))
+        assertEquals("v9.9.9 · 777 KB", openAppVersionSize("9.9.9", 777_000L))
         // One download at a time: another busy app blocks starting.
         assertTrue(canStartOpenAppDownload("dustskip", emptySet()))
         assertFalse(canStartOpenAppDownload("dustskip", setOf("dustora")))
