@@ -37,7 +37,7 @@ data class OpenApp(val id: String, val name: String, val pkg: String, val desc: 
 val OPEN_APPS = listOf(
     OpenApp(
         "dustora", "DustOra", "com.dustan.dustora",
-        "输入法，离线语音、手写、整句。",
+        "本地 AI 输入法：九键、14 键、26 键，离线语音、手写、整句联想，模型按需下载。安卓 9.0+。开源免费",
         "https://github.com/15482105zl-wq/DustOra/releases/download/2.0.67/DustOra-2.0.67-arm64-v8a.apk",
         "https://github.com/15482105zl-wq/DustOra", 87542284,
         "e0ea7b61fb630ffaf9390b2de5a603208021194ab1618441bee591c354d3bbcf",
@@ -45,7 +45,7 @@ val OPEN_APPS = listOf(
     ),
     OpenApp(
         "dustskip", "DustSkip", "com.dustan.skipread",
-        "跳广告、通知朗读、来电免打扰、运营商静默、Dust 岛。",
+        "跳广告、通知朗读、Dust岛、来电免打扰、运营商静默（部分品牌）安卓8.0+；跳广告无障碍，来电、运营商需Shizuku，运营商需安卓13+。开源免费",
         "https://github.com/15482105zl-wq/DustSkip/releases/download/v1.7.45/dustskip-v1.7.45.apk",
         "https://github.com/15482105zl-wq/DustSkip", 5458454,
         "91af557bc65765263858cf557a6f36e14f84ba59c63354279f0d2fac6c6d6310",
@@ -53,7 +53,7 @@ val OPEN_APPS = listOf(
     ),
     OpenApp(
         "dustspeak", "DustSpeak", "com.dustan.speak",
-        "来通知就念给你听，只念勾选的应用。",
+        "通知朗读：来通知就念，只念勾选的应用，忙时不用看手机；记录只存本机。安卓 8.0+，需通知读取权限；与 DustSkip 朗读二选一。开源免费",
         "https://github.com/15482105zl-wq/DustSpeak/releases/download/v1.0.22/DustSpeak-1.0.22.apk",
         "https://github.com/15482105zl-wq/DustSpeak", 6710531,
         "aa1cda3042b53aa1c0866f491d0f9370af50bc4f2cfb388bd0f476d72d905cfa",
@@ -73,6 +73,10 @@ fun openAppVersionSize(version: String, size: Long): String {
     } else "${(size + 999L) / 1000L} KB"
     return "v$version · $sizeText"
 }
+
+/** Card title, DustOra dialog style: name, version and size on one line. */
+fun openAppTitle(name: String, version: String, size: Long): String =
+    name + " " + openAppVersionSize(version, size)
 
 fun openAppDownloadLabel(busy: Boolean, fraction: Float, ready: Boolean): String = when {
     busy && fraction > 0f -> "正在下载 ${(fraction.coerceIn(0f, 1f) * 100).toInt()}%"

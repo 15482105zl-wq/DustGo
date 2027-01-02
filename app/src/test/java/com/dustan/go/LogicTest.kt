@@ -338,14 +338,14 @@ class LogicTest {
             assertFalse(app.desc.contains("1.0.22"))
             assertFalse(app.desc.contains("测试中"))
         }
-        assertEquals("输入法，离线语音、手写、整句。", OPEN_APPS[0].desc)
-        assertEquals("跳广告、通知朗读、来电免打扰、运营商静默、Dust 岛。", OPEN_APPS[1].desc)
-        assertEquals("来通知就念给你听，只念勾选的应用。", OPEN_APPS[2].desc)
+        assertEquals("本地 AI 输入法：九键、14 键、26 键，离线语音、手写、整句联想，模型按需下载。安卓 9.0+。开源免费", OPEN_APPS[0].desc)
+        assertEquals("跳广告、通知朗读、Dust岛、来电免打扰、运营商静默（部分品牌）安卓8.0+；跳广告无障碍，来电、运营商需Shizuku，运营商需安卓13+。开源免费", OPEN_APPS[1].desc)
+        assertEquals("通知朗读：来通知就念，只念勾选的应用，忙时不用看手机；记录只存本机。安卓 8.0+，需通知读取权限；与 DustSkip 朗读二选一。开源免费", OPEN_APPS[2].desc)
         assertTrue(OPEN_APPS[1].desc.contains("运营商静默"))
-        assertTrue(OPEN_APPS[1].desc.contains("Dust 岛"))
+        assertTrue(OPEN_APPS[1].desc.contains("Dust岛"))
         // DustSkip is five functions now, Dust island counted in, not an extra.
         assertFalse(OPEN_APPS.any { it.name == "DustGo" })
-        listOf("跳广告", "通知朗读", "来电免打扰", "运营商静默", "Dust 岛")
+        listOf("跳广告", "通知朗读", "来电免打扰", "运营商静默", "Dust岛")
             .forEach { assertTrue(OPEN_APPS[1].desc.contains(it)) }
         assertFalse(OPEN_APPS[1].desc.contains("四项"))
         assertFalse(OPEN_APPS[1].desc.contains("外加"))
@@ -389,6 +389,13 @@ class LogicTest {
         assertEquals("v1.7.45 · 5.5 MB", openAppVersionSize(OPEN_APPS[1].version, OPEN_APPS[1].size))
         assertEquals("v1.0.22 · 6.7 MB", openAppVersionSize(OPEN_APPS[2].version, OPEN_APPS[2].size))
         assertEquals("v9.9.9 · 777 KB", openAppVersionSize("9.9.9", 777_000L))
+        // Card title: name + version/size, pinned fallback included.
+        assertEquals("DustOra v2.0.67 · 87.5 MB",
+            openAppTitle(OPEN_APPS[0].name, OPEN_APPS[0].version, OPEN_APPS[0].size))
+        assertEquals("DustSkip v1.7.45 · 5.5 MB",
+            openAppTitle(OPEN_APPS[1].name, OPEN_APPS[1].version, OPEN_APPS[1].size))
+        assertEquals("DustSpeak v1.0.22 · 6.7 MB",
+            openAppTitle(OPEN_APPS[2].name, OPEN_APPS[2].version, OPEN_APPS[2].size))
         // One download at a time: another busy app blocks starting.
         assertTrue(canStartOpenAppDownload("dustskip", emptySet()))
         assertFalse(canStartOpenAppDownload("dustskip", setOf("dustora")))

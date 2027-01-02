@@ -614,23 +614,20 @@ suspend fun testGoogle(tracker: ConnTracker<HttpURLConnection>): String {
                         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
                             .background(Glass).padding(14.dp)) {
                             val dl = vm.downloads[vm.openAppKey(app)] ?: DlState()
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Image(painterResource(when (app.id) {
-                                    "dustora" -> R.drawable.open_dustora
-                                    "dustskip" -> R.drawable.open_dustskip
-                                    else -> R.drawable.open_dustspeak
-                                }), contentDescription = app.name,
-                                    modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)))
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(app.name, fontWeight = FontWeight.Bold, color = Ink)
-                                    Text(app.desc, fontSize = 13.sp, color = Sub)
-                                }
-                            }
+                            // DustOra dialog style: name + version/size,
+                            // long introduction, download / source below.
+                            // Pinned fallback values show until the dynamic
+                            // resolution answers, fallback note included.
+                            Text(openAppTitle(app.name,
+                                dl.targetVersion.ifBlank { app.version },
+                                if (dl.targetSize > 0L) dl.targetSize else app.size),
+                                fontWeight = FontWeight.Bold, color = Ink)
                             if (dl.note.isNotEmpty()) {
                                 Spacer(Modifier.height(6.dp))
                                 Text(dl.note, fontSize = 13.sp, color = Red)
                             }
+                            Spacer(Modifier.height(6.dp))
+                            Text(app.desc, fontSize = 13.sp, color = Sub)
                             if (dl.busy) {
                                 Spacer(Modifier.height(10.dp))
                                 if (dl.fraction > 0f) {
@@ -641,31 +638,35 @@ suspend fun testGoogle(tracker: ConnTracker<HttpURLConnection>): String {
                                         fontSize = 13.sp, color = Sub)
                                 } else LinearProgressIndicator(Modifier.fillMaxWidth())
                             }
-                            // Unified card bottom row: version and size left,
-                            // download action right; pinned fallback values
-                            // show until the dynamic resolution answers.
                             val otherBusy = vm.busyOpenAppIds().any { it != app.id }
-                            Row(Modifier.fillMaxWidth().padding(top = 10.dp),
+                            Row(Modifier.fillMaxWidth().padding(top = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
-                                Text(openAppVersionSize(
-                                    dl.targetVersion.ifBlank { app.version },
-                                    if (dl.targetSize > 0L) dl.targetSize else app.size),
-                                    fontSize = 13.sp, color = Sub)
-                                Spacer(Modifier.weight(1f))
                                 when {
-                                    dl.busy -> PillBtn("取消") {
-                                        vm.cancelOpenAppDownload(app) }
+                                    dl.busy -> TextButton(
+                                        onClick = { vm.cancelOpenAppDownload(app) },
+                                        modifier = Modifier.heightIn(min = 44.dp)) {
+                                        Text("取消下载") }
                                     dl.readyApk != null -> {
-                                        PillBtn("重新下载", enabled = !otherBusy) {
-                                            vm.redownloadOpenApp(app) }
-                                        Spacer(Modifier.width(10.dp))
-                                        PillBtn(openAppDownloadLabel(false, 0f, true),
-                                            enabled = !otherBusy) {
-                                            vm.installReady(vm.openAppKey(app)) }
+                                        TextButton(onClick = {
+                                            vm.installReady(vm.openAppKey(app)) },
+                                            enabled = !otherBusy,
+                                            modifier = Modifier.heightIn(min = 44.dp)) {
+                                            Text("安装") }
+                                        TextButton(onClick = { vm.redownloadOpenApp(app) },
+                                            enabled = !otherBusy,
+                                            modifier = Modifier.heightIn(min = 44.dp)) {
+                                            Text("重新下载") }
                                     }
-                                    else -> PillBtn("下载", enabled = !otherBusy) {
-                                        appMsg = ""; vm.startOpenAppDownload(app) }
+                                    else -> TextButton(onClick = {
+                                        appMsg = ""; vm.startOpenAppDownload(app) },
+                                        enabled = !otherBusy,
+                                        modifier = Modifier.heightIn(min = 44.dp)) {
+                                        Text("下载") }
                                 }
+                                TextButton(onClick = {
+                                    appMsg = openUrl(ctx, app.sourceUrl) ?: "" },
+                                    modifier = Modifier.heightIn(min = 44.dp)) {
+                                    Text("查看源码") }
                             }
                             val shownMsg = dl.msg.removePrefix(dl.note)
                             if (shownMsg.isNotEmpty()) {
